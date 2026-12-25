@@ -40,10 +40,8 @@ services:
       - { key: SESSION_SECRET, type: SECRET }
       - { key: S3_ACCESS_KEY_ID, type: SECRET }
       - { key: S3_SECRET_ACCESS_KEY, type: SECRET }
-      - { key: SENDGRID_API_KEY, type: SECRET }
+      # Add SENDGRID_API_KEY as a secret on the app to turn on email.
 databases:
-  # Shared cluster. gaze-app must be limited to the gaze database: other
-  # projects' data lives on the same cluster.
   - name: db
     engine: MONGODB
     version: "7"
