@@ -44,9 +44,9 @@ async function voiceFetch(body: Record<string, unknown>, signal?: AbortSignal): 
  * exists). Callers use the result to load from cache; a null return
  * means the voice needs to be generated.
  */
-async function resolveVoiceKey(hash: string): Promise<string | null> {
+async function resolveVoiceKey(hash: string, sessionId: string): Promise<string | null> {
 	try {
-		const asset = await assetsApi.byVoiceHash(hash)
+		const asset = await assetsApi.byVoiceHash(hash, sessionId)
 		return asset?.key ?? null
 	} catch (e) {
 		console.warn('[VoiceService] asset lookup failed', e)
@@ -80,7 +80,7 @@ class VoiceService {
 		}
 
 		const hash = await textToHash(fullText)
-		const key = await resolveVoiceKey(hash)
+		const key = await resolveVoiceKey(hash, programId)
 
 		// If the voice is already in the asset collection, warm the buffer
 		// cache so playVoice() can start instantly when the scene fires.
@@ -125,7 +125,7 @@ class VoiceService {
 			// Check cancellation
 			if (this.currentGenerationId !== myId) return
 
-			const key = await resolveVoiceKey(hash)
+			const key = await resolveVoiceKey(hash, programId)
 
 			// Check cancellation
 			if (this.currentGenerationId !== myId) return

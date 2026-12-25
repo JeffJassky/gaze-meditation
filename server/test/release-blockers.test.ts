@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { startApp } from './harness.js';
 
@@ -188,6 +189,60 @@ test('05: files stored before per-user paths follow their owner', async () => {
   assert.equal(await read(guest), 200);
   assert.equal((await a.c.post(`/sessions/${mine.id}/unpublish`)).status, 200);
   assert.equal(await read(guest), 404);
+});
+
+test('10: visitors can play the saved narration of public sessions only', async () => {
+  const [a, b] = [await signUp(), await signUp()];
+  const guest = app.client();
+  const sha = (t: string) => createHash('sha256').update(t).digest('hex');
+  const record = async (text: string, name: string) => {
+    const key = putFile(a.id, name, 'audio/mpeg');
+    await app.Asset.create({ owner: a.id, kind: 'voice', key, meta: { voiceHash: sha(text), text } });
+    return key;
+  };
+  const spoken = await record('Breathe in. And out.', 'spoken.mp3');
+  const cut = await record('A line that was cut.', 'cut.mp3');
+  const find = (c: any, text: string, session?: string) =>
+    c.get(`/assets/voice/${sha(text)}${session ? `?session=${session}` : ''}`);
+  const file = (c: any, key: string) => c.get(`/assets/file/${key}`).then((r: any) => r.status);
+
+  const s = (
+    await a.c.post('/sessions', {
+      title: 'Narrated',
+      visibility: 'public',
+      scenes: [{ id: '1', type: 'scene', config: { voice: ['Breathe in.', 'And out.'] } }],
+    })
+  ).data;
+  const line = 'Breathe in. And out.';
+  assert.equal((await find(guest, line, s.id)).status, 404); // still a draft
+  assert.equal(await file(guest, spoken), 404);
+
+  await publish(a.c, s);
+  for (const c of [guest, b.c]) {
+    assert.deepEqual((await find(c, line, s.id)).data, { key: spoken });
+    assert.equal(await file(c, spoken), 200);
+    assert.equal((await find(c, 'A line that was cut.', s.id)).status, 404);
+    assert.equal(await file(c, cut), 404);
+  }
+  assert.equal((await find(guest, line)).status, 401);
+  assert.equal((await find(guest, line, 'default')).status, 404);
+  assert.equal((await find(a.c, 'A line that was cut.')).data.key, cut);
+
+  // Speaking the same words doesn't open up someone else's recording.
+  const copy = (
+    await b.c.post('/sessions', {
+      title: 'Copy',
+      visibility: 'public',
+      scenes: [{ id: '1', type: 'scene', config: { voice: 'A line that was cut.' } }],
+    })
+  ).data;
+  await publish(b.c, copy);
+  assert.equal((await find(guest, 'A line that was cut.', copy.id)).status, 404);
+  assert.equal(await file(guest, cut), 404);
+
+  await a.c.post(`/sessions/${s.id}/unpublish`);
+  assert.equal((await find(guest, line, s.id)).status, 404);
+  assert.equal(await file(guest, spoken), 404);
 });
 
 test('05: registration and avatars require your own uploaded image', async () => {

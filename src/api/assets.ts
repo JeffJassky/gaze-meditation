@@ -69,10 +69,13 @@ export const assetsApi = {
 	 * Fast lookup for cached voice assets by content hash. Returns null
 	 * when the server responds with 404 or "not_found" so callers can
 	 * fall through to generation without needing a try/catch.
+	 * Pass the session being played so visitors find its author's recordings.
 	 */
-	byVoiceHash: async (hash: string): Promise<AssetDoc | null> => {
+	byVoiceHash: async (hash: string, sessionId?: string): Promise<Pick<AssetDoc, 'key'> | null> => {
 		try {
-			return await apiRequest<AssetDoc>(`/assets/voice/${hash}`)
+			return await apiRequest<Pick<AssetDoc, 'key'>>(
+				`/assets/voice/${hash}${sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''}`,
+			)
 		} catch {
 			return null
 		}

@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import { Asset } from '../models/Asset.js';
-import { Session, referencedMedia } from '../models/Session.js';
+import { Session, referencedMedia, spokenHashes } from '../models/Session.js';
 
 /**
  * Uploaded files are keyed `u/<userId>/<name>`, and `/uploads/sign` only ever
@@ -27,7 +27,8 @@ async function legacyOwner(key: string): Promise<string | null> {
  * The single access decision for stored files. A key is readable by:
  *   - the user who uploaded it
  *   - everyone, if it is a platform-provided system asset
- *   - everyone, while its uploader has a published, public session using it
+ *   - everyone, while its uploader has a published, public session using it,
+ *     or speaking the line it is a recording of
  *
  * Only the uploader's own sessions count. Otherwise anyone could expose a
  * private file by naming its key in a public session of their own.
@@ -43,5 +44,9 @@ export async function canReadMedia(key: string, userId: string | null): Promise<
     status: 'published',
     visibility: 'public',
   });
-  return sessions.some((s) => referencedMedia(s).keys.has(key));
+  if (sessions.some((s) => referencedMedia(s).keys.has(key))) return true;
+
+  const recording = await Asset.findOne({ key, owner: new Types.ObjectId(owner), kind: 'voice' });
+  const hash: unknown = recording?.meta?.voiceHash;
+  return typeof hash === 'string' && sessions.some((s) => spokenHashes(s).has(hash));
 }

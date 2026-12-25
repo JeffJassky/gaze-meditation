@@ -3,6 +3,7 @@ import { Types } from 'mongoose';
 import { requireAuth } from '../auth/middleware.js';
 import { Asset, publicAsset, ASSET_KINDS, type AssetKind } from '../models/Asset.js';
 import { isValidMimeForKind, isValidSizeForKind, ASSET_KIND_CONFIG } from '@shared/constants/assets.js';
+import { Session, spokenHashes } from '../models/Session.js';
 import { canReadMedia, ownerOfKey } from '../lib/mediaAccess.js';
 import { getObject, headObject } from '../services/storage.js';
 import type { UserDoc } from '../models/User.js';
@@ -102,11 +103,16 @@ assetsRouter.get('/', requireAuth, async (req, res, next) => {
  *
  * This uses the `(owner, meta.voiceHash)` index defined on the Asset
  * schema so lookups are O(1) even with hundreds of thousands of entries.
+ *
+ * `?session=<id>` names the session being played. Anyone who may watch it,
+ * signed in or not, can then find its author's recordings of the lines it
+ * speaks, and only those. They get the key alone, not the asset record.
  */
-assetsRouter.get('/voice/:hash', requireAuth, async (req, res, next) => {
+assetsRouter.get('/voice/:hash', async (req, res, next) => {
   try {
     const userId = currentUserId(req);
-    if (!userId) {
+    const sessionId = req.query.session;
+    if (!userId && !sessionId) {
       res.status(401).json({ error: 'unauthorized' });
       return;
     }
@@ -115,15 +121,29 @@ assetsRouter.get('/voice/:hash', requireAuth, async (req, res, next) => {
       res.status(400).json({ error: 'invalid_hash' });
       return;
     }
-    const asset = await Asset.findOne({
-      owner: new Types.ObjectId(userId),
-      'meta.voiceHash': hash,
-    });
-    if (!asset) {
-      res.status(404).json({ error: 'not_found' });
+    const own = userId
+      ? await Asset.findOne({ owner: new Types.ObjectId(userId), 'meta.voiceHash': hash })
+      : null;
+    if (own) {
+      res.json(publicAsset(own));
       return;
     }
-    res.json(publicAsset(asset));
+
+    if (typeof sessionId === 'string' && /^[a-f0-9]{24}$/.test(sessionId)) {
+      const session = await Session.findOne({
+        _id: new Types.ObjectId(sessionId),
+        status: 'published',
+        visibility: 'public',
+      });
+      if (session && spokenHashes(session).has(hash)) {
+        const shared = await Asset.findOne({ owner: session.owner, kind: 'voice', 'meta.voiceHash': hash });
+        if (shared) {
+          res.json({ key: shared.key });
+          return;
+        }
+      }
+    }
+    res.status(404).json({ error: 'not_found' });
   } catch (e) {
     next(e);
   }

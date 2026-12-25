@@ -167,6 +167,22 @@ export function referencedMedia(s: SessionDoc): { keys: Set<string>; assets: Ses
 }
 
 /**
+ * Hashes of the lines a session speaks. AI narration is stored by the SHA-256 of
+ * its text (`meta.voiceHash`), so sessions never name those files directly.
+ * Must match the player: arrays joined with a space, no trimming.
+ */
+export function spokenHashes(s: SessionDoc): Set<string> {
+  const hashes = new Set<string>();
+  for (const scene of s.scenes) {
+    const voice: unknown = (scene.config as { voice?: unknown } | undefined)?.voice;
+    const text = Array.isArray(voice) ? voice.join(' ') : voice;
+    if (typeof text !== 'string' || !text.trim()) continue;
+    hashes.add(crypto.createHash('sha256').update(text).digest('hex'));
+  }
+  return hashes;
+}
+
+/**
  * Projection of a session for API responses. The owner sees the whole asset
  * drawer; everyone else sees only the files the session uses.
  */
