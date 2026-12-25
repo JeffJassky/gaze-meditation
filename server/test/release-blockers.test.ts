@@ -161,6 +161,35 @@ test('05: files follow the session that uses them', async () => {
   assert.equal(await file(guest, discarded), 200);
 });
 
+test('05: files stored before per-user paths follow their owner', async () => {
+  const [a, b] = [await signUp(), await signUp()];
+  const guest = app.client();
+  const key = 'sessions/old_program/audio/fx/line.mp3';
+  app.objects.set(key, { type: 'audio/mpeg', body: Buffer.from('line') });
+  const read = (c: any) => c.get(`/assets/file/${key}`).then((r: any) => r.status);
+  const useIn = async (who: typeof a, title: string) => {
+    const s = (await who.c.post('/sessions', { title, visibility: 'public', audio: { musicTrack: key }, assets: [{ kind: 'music', key }] })).data;
+    assert.equal((await publish(who.c, s)).status, 200);
+    return s;
+  };
+
+  assert.equal(await read(a.c), 404); // no record, so nobody's
+  await app.Asset.create({ owner: a.id, kind: 'music', key });
+  assert.equal(await read(a.c), 200);
+  assert.equal(await read(guest), 404);
+
+  // Someone else can neither claim it nor expose it through their own session.
+  assert.equal((await b.c.post('/assets', { kind: 'music', key })).status, 403);
+  await useIn(b, 'Theirs');
+  assert.equal(await read(b.c), 404);
+  assert.equal(await read(guest), 404);
+
+  const mine = await useIn(a, 'Mine');
+  assert.equal(await read(guest), 200);
+  assert.equal((await a.c.post(`/sessions/${mine.id}/unpublish`)).status, 200);
+  assert.equal(await read(guest), 404);
+});
+
 test('05: registration and avatars require your own uploaded image', async () => {
   const a = await signUp();
   const b = await signUp();

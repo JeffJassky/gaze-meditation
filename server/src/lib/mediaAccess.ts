@@ -12,6 +12,18 @@ export function ownerOfKey(key: string): string | null {
 }
 
 /**
+ * Files from before the `u/<userId>/` layout have no owner in their path, so
+ * their Asset row says who they belong to. That is safe only because assets
+ * can't be registered under such a key any more: `POST /assets` requires the
+ * caller's own prefix.
+ */
+async function legacyOwner(key: string): Promise<string | null> {
+  if (key.startsWith('u/')) return null;
+  const owners = await Asset.distinct('owner', { key });
+  return owners.length === 1 ? String(owners[0]) : null;
+}
+
+/**
  * The single access decision for stored files. A key is readable by:
  *   - the user who uploaded it
  *   - everyone, if it is a platform-provided system asset
@@ -21,7 +33,7 @@ export function ownerOfKey(key: string): string | null {
  * private file by naming its key in a public session of their own.
  */
 export async function canReadMedia(key: string, userId: string | null): Promise<boolean> {
-  const owner = ownerOfKey(key);
+  const owner = ownerOfKey(key) ?? (await legacyOwner(key));
   if (owner && owner === userId) return true;
   if (await Asset.exists({ key, isSystem: true })) return true;
   if (!owner) return false;
