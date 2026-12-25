@@ -1,9 +1,10 @@
 import { ref } from 'vue'
 import type { SessionLog, SessionMetric, SessionReport } from '../types'
 import { sessionTracker } from '../services/sessionTracker'
-import { historyApi } from '../api/history'
+import { historyApi, type CreateSessionRunInput } from '../api/history'
 import { saveSession } from '../services/storageService'
 import { notify } from '@/composables/useNotifications'
+import { auth } from '@/state/auth'
 import type { Scene } from '@/core/Scene'
 
 /**
@@ -19,8 +20,44 @@ export function useTheaterScoring() {
 	const sessionReport = ref<SessionReport | undefined>(undefined)
 	const startTimeRef = ref(Date.now())
 
-	/** Server-side run ID, set after POST on session start. */
-	let activeRunId: string | null = null
+	/** Whether this playthrough has begun. Going back to scene 0 continues it. */
+	let started = false
+	let pausedAt: number | null = null
+	let pausedMs = 0
+
+	/** What every write about this playthrough repeats, once it has begun. */
+	let run: CreateSessionRunInput | null = null
+	/**
+	 * Resolves to the server's id for this playthrough. Writes are chained so
+	 * they land in order and never create a second record; if creating it failed,
+	 * the next write creates it instead.
+	 */
+	let lastWrite: Promise<string | null> = Promise.resolve(null)
+
+	function write(changes: Partial<CreateSessionRunInput>): Promise<unknown> {
+		const body = { ...run!, ...changes }
+		const previous = lastWrite
+		const done = previous.then(async id => {
+			if (!id) return (await historyApi.create(body)).id
+			await historyApi.update(id, body)
+			return id
+		})
+		lastWrite = done.catch(() => previous)
+		return done
+	}
+
+	/** Time spent playing, leaving out pauses. */
+	function elapsedMs(): number {
+		return (pausedAt ?? Date.now()) - startTimeRef.value - pausedMs
+	}
+
+	function setPaused(paused: boolean) {
+		if (paused) pausedAt ??= Date.now()
+		else if (pausedAt !== null) {
+			pausedMs += Date.now() - pausedAt
+			pausedAt = null
+		}
+	}
 
 	/** Call when starting a new session or replaying. */
 	function resetForSession() {
@@ -28,51 +65,70 @@ export function useTheaterScoring() {
 		metricsRef.value = []
 		sessionReport.value = undefined
 		startTimeRef.value = Date.now()
-		activeRunId = null
+		started = false
+		pausedAt = null
+		pausedMs = 0
+		run = null
+		lastWrite = Promise.resolve(null)
+		sessionTracker.release()
 	}
 
-	/** Call when scene 0 begins. */
+	/** Call when scene 0 begins. Does nothing if this playthrough is under way. */
 	function startTracking() {
+		if (started) return
+		started = true
+		startTimeRef.value = Date.now()
+		pausedAt = null
+		pausedMs = 0
 		sessionTracker.startSession()
 	}
 
+	/** Stop sampling without finishing (the listener left). */
+	function stopTracking() {
+		sessionTracker.release()
+	}
+
 	/**
-	 * Create a partial run on the server at session start so stats
-	 * recalculate immediately (even before session completes).
+	 * Create a partial run on the server at session start. Visitors who aren't
+	 * signed in have no history there.
 	 */
-	async function beginRun(sessionId: string, sessionTitle: string, totalScenes: number) {
-		try {
-			const run = await historyApi.create({
-				programId: sessionId,
-				programTitle: sessionTitle,
-				startTime: new Date(startTimeRef.value).toISOString(),
-				totalScenes,
-			})
-			activeRunId = run.id
-		} catch (err) {
+	function beginRun(sessionId: string, sessionTitle: string, totalScenes: number) {
+		if (run || !auth.state.user) return
+		run = {
+			programId: sessionId,
+			programTitle: sessionTitle,
+			startTime: new Date(startTimeRef.value).toISOString(),
+			totalScenes,
+		}
+		write({}).catch(err => {
 			console.warn('[TheaterScoring] failed to create run on start', err)
+		})
+	}
+
+	/** Scenes finished at least once: retries and replays don't add up. */
+	function progress(totalScenes: number) {
+		const completed = new Set(metricsRef.value.filter(m => m.success).map(m => m.sceneId))
+		return {
+			scenesCompleted: completed.size,
+			completeness: totalScenes
+				? Math.min(100, Math.round((completed.size / totalScenes) * 100))
+				: 0,
 		}
 	}
 
 	/**
-	 * PATCH the active run with current progress (call after scene completion).
+	 * Update the active run with current progress (call after scene completion).
 	 */
 	function syncProgress(totalScenesInProgram: number) {
-		if (!activeRunId) return
-		const scenesCompleted = metricsRef.value.length
-		historyApi
-			.update(activeRunId, {
-				scenesCompleted,
-				totalScore: score.value,
-				completeness: totalScenesInProgram
-					? Math.min(100, Math.round((scenesCompleted / totalScenesInProgram) * 100))
-					: 0,
-				durationMs: Date.now() - startTimeRef.value,
-				metrics: metricsRef.value,
-			})
-			.catch(err => {
-				console.warn('[TheaterScoring] failed to sync progress', err)
-			})
+		if (!run) return
+		write({
+			...progress(totalScenesInProgram),
+			totalScore: score.value,
+			durationMs: elapsedMs(),
+			metrics: [...metricsRef.value],
+		}).catch(err => {
+			console.warn('[TheaterScoring] failed to sync progress', err)
+		})
 	}
 
 	/**
@@ -152,16 +208,15 @@ export function useTheaterScoring() {
 	}
 
 	/**
-	 * End the session, compute the report, and persist the run.
-	 * Returns the report for the caller.
+	 * End the session, compute the report, and persist the run. Resolves once
+	 * the run has been saved, or could not be.
 	 */
-	function finishSession(
+	async function finishSession(
 		sessionId: string,
-		sessionTitle: string,
 		subjectId: string,
 		sessionScenes: Scene[],
 		totalScenesInProgram: number,
-	): SessionReport {
+	): Promise<void> {
 		const { snapshots: physData, summary: biometricSummary } =
 			sessionTracker.stopSession()
 
@@ -177,8 +232,8 @@ export function useTheaterScoring() {
 		).length
 
 		const report: SessionReport = {
-			durationMs: Date.now() - startTimeRef.value,
-			scenesCompleted: metricsRef.value.length,
+			durationMs: elapsedMs(),
+			scenesCompleted: progress(totalScenesInProgram).scenesCompleted,
 			totalScenes: sessionScenes.length,
 			suggestionsCompleted,
 			points: score.value,
@@ -199,43 +254,28 @@ export function useTheaterScoring() {
 			biometrics: biometricSummary,
 		}
 
-		// Local cache (offline fallback).
-		saveSession(log)
-
-		// Remote persistence (fire-and-forget).
-		const scenesCompleted = log.metrics.length
-		const payload = {
-			programId: log.programId,
-			programTitle: sessionTitle,
-			startTime: log.startTime,
-			endTime: log.endTime,
-			totalScore: log.totalScore,
-			scenesCompleted,
-			totalScenes: totalScenesInProgram,
-			completeness: totalScenesInProgram
-				? Math.min(100, Math.round((scenesCompleted / totalScenesInProgram) * 100))
-				: 0,
-			durationMs: log.endTime
-				? new Date(log.endTime).getTime() - new Date(log.startTime).getTime()
-				: 0,
-			metrics: log.metrics,
-			physiologicalData: log.physiologicalData,
-			biometrics: log.biometrics ?? null,
-			report,
+		// Visitors keep their history in this browser. Otherwise it belongs to
+		// the account, and is only kept here if the account can't take it.
+		if (!run) {
+			saveSession(log)
+			return
 		}
-
-		// If we have an active run from beginRun(), PATCH it to completion.
-		// Otherwise fall back to creating a new run.
-		const persist = activeRunId
-			? historyApi.update(activeRunId, payload)
-			: historyApi.create(payload)
-
-		persist.catch(err => {
+		try {
+			await write({
+				endTime: log.endTime,
+				totalScore: log.totalScore,
+				...progress(totalScenesInProgram),
+				durationMs: report.durationMs,
+				metrics: log.metrics,
+				physiologicalData: log.physiologicalData,
+				biometrics: log.biometrics ?? null,
+				report,
+			})
+		} catch (err) {
 			console.warn('[TheaterScoring] failed to persist session run', err)
-			notify.error('Session could not be saved to the server. Your data is cached locally.')
-		})
-
-		return report
+			saveSession(log)
+			notify.error('This session could not be saved to your history.')
+		}
 	}
 
 	return {
@@ -247,6 +287,8 @@ export function useTheaterScoring() {
 		// Methods
 		resetForSession,
 		startTracking,
+		stopTracking,
+		setPaused,
 		beginRun,
 		syncProgress,
 		handleReinforcement,

@@ -5,10 +5,25 @@ const KEYS = {
   SESSIONS: 'ncrs_sessions'
 };
 
-export const getUsers = (): User[] => {
-  const data = localStorage.getItem(KEYS.USERS);
-  return data ? JSON.parse(data) : [];
+/** Browser storage can be blocked, full or damaged; none of that may stop a session. */
+const read = <T>(key: string): T[] => {
+  try {
+    const list = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
 };
+
+const store = (key: string, list: unknown[]): void => {
+  try {
+    localStorage.setItem(key, JSON.stringify(list));
+  } catch (e) {
+    console.warn('[storage] could not save', key, e);
+  }
+};
+
+export const getUsers = (): User[] => read<User>(KEYS.USERS);
 
 export const saveUser = (user: User): void => {
   const users = getUsers();
@@ -18,18 +33,20 @@ export const saveUser = (user: User): void => {
   } else {
     users.push(user);
   }
-  localStorage.setItem(KEYS.USERS, JSON.stringify(users));
+  store(KEYS.USERS, users);
 };
 
-export const getSessions = (): SessionLog[] => {
-  const data = localStorage.getItem(KEYS.SESSIONS);
-  return data ? JSON.parse(data) : [];
+export const getSessions = (): SessionLog[] => read<SessionLog>(KEYS.SESSIONS);
+
+/** Remove one person's run, found by when it started: server copies have other ids. */
+export const deleteSession = (subjectId: string, startTime: string): void => {
+  store(KEYS.SESSIONS, getSessions().filter(s => s.subjectId !== subjectId || s.startTime !== startTime));
 };
 
 export const saveSession = (session: SessionLog): void => {
   const sessions = getSessions();
   sessions.push(session);
-  localStorage.setItem(KEYS.SESSIONS, JSON.stringify(sessions));
+  store(KEYS.SESSIONS, sessions);
   
   // Update user score reference
   const users = getUsers();
@@ -42,11 +59,11 @@ export const saveSession = (session: SessionLog): void => {
 };
 
 export const seedDatabase = (): void => {
-  if (!localStorage.getItem(KEYS.USERS)) {
+  if (getUsers().length === 0) {
     const mockUsers: User[] = [
       { id: 'SUB_001', name: 'Subject Alpha', totalScore: 4500, history: [] },
       { id: 'SUB_002', name: 'Subject Beta', totalScore: 1200, history: [] },
     ];
-    localStorage.setItem(KEYS.USERS, JSON.stringify(mockUsers));
+    store(KEYS.USERS, mockUsers);
   }
 };

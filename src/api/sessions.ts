@@ -38,9 +38,21 @@ export interface ListSessionsParams {
 }
 
 
+/** Slug of the introductory session that Home and the player treat specially. */
+export const TRAINING_SLUG = 'initial-training-short'
+
 export const sessionsApi = {
 	list: (params: ListSessionsParams = {}) =>
 		apiRequest<SessionListResult>(`/sessions${qs(params as Record<string, unknown>)}`),
+	/** Every matching session: the server returns at most 100 at a time. */
+	listAll: async (params: Omit<ListSessionsParams, 'limit' | 'page'> = {}) => {
+		const all = new Map<string, Session>()
+		for (let page = 1; ; page++) {
+			const res = await sessionsApi.list({ ...params, limit: 100, page })
+			for (const s of res.items) all.set(s.id, s)
+			if (!res.hasMore) return [...all.values()]
+		}
+	},
 	get: (idOrSlug: string) => apiRequest<Session>(`/sessions/${idOrSlug}`),
 	create: (body: Partial<Session>) =>
 		apiRequest<Session>('/sessions', { method: 'POST', body: JSON.stringify(body) }),

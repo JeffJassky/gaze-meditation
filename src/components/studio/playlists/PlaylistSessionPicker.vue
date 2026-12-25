@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { errorMessage } from '@/utils/errorMessage'
 import { su } from '@/components/ui/studioUi'
 import { sessionsApi, type Session } from '@/api/sessions'
 
@@ -20,19 +21,28 @@ const mode = ref<'mine' | 'public'>('mine')
 const search = ref('')
 const results = ref<Session[]>([])
 const loading = ref(false)
+const error = ref<string | null>(null)
+
+/** Only the newest search may fill the list; answers can arrive out of order. */
+let latest = 0
 
 async function load() {
+	const request = ++latest
 	loading.value = true
+	error.value = null
 	try {
 		const res = await sessionsApi.list({
 			mine: mode.value === 'mine' || undefined,
 			q: search.value.trim() || undefined,
 			limit: 30,
 		})
+		if (request !== latest) return
 		// Hide sessions that are already in the playlist.
 		results.value = res.items.filter((s) => !props.excludeIds.includes(s.id))
+	} catch (e) {
+		if (request === latest) error.value = errorMessage(e)
 	} finally {
-		loading.value = false
+		if (request === latest) loading.value = false
 	}
 }
 
@@ -64,6 +74,7 @@ watch(mode, load)
 
 			<div class="flex-1 overflow-auto">
 				<div v-if="loading" class="text-sm text-content-tertiary text-center py-4">Loading…</div>
+				<div v-else-if="error" :class="su.error">{{ error }}</div>
 				<div
 					v-else-if="results.length === 0"
 					class="text-sm text-content-tertiary text-center py-4">

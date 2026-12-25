@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { authApi } from '@/api/auth'
@@ -19,7 +20,7 @@ async function submit() {
 		await authApi.forgotPassword(body)
 		done.value = true
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	} finally {
 		submitting.value = false
 	}

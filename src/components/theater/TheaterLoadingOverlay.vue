@@ -10,11 +10,15 @@ defineProps<{
 	permissionLabel: string
 	showBeginButton: boolean
 	theme: ThemeConfig
+	/** Why the session can't start, in words. */
+	problem?: string | null
 }>()
 
 const emit = defineEmits<{
 	grantAccess: []
 	begin: []
+	retry: []
+	leave: []
 }>()
 </script>
 
@@ -30,9 +34,26 @@ const emit = defineEmits<{
 			</h2>
 
 			<ProgressBar
-				v-if="!showPermissionRequest && !showBeginButton"
+				v-if="!showPermissionRequest && !showBeginButton && !problem"
 				:progress="progress"
 				fill-color="rgb(var(--brand-rgb))" />
+
+			<!-- A device is missing or blocked -->
+			<div v-if="problem" role="alert" class="mt-8 text-center px-8">
+				<p class="text-content-secondary mb-6 max-w-md mx-auto leading-relaxed">{{ problem }}</p>
+				<div class="flex justify-center gap-4">
+					<button
+						@click.stop="emit('retry')"
+						class="px-8 py-3 rounded-full font-bold text-sm tracking-widest uppercase transition-all transform hover:scale-105 bg-brand text-white shadow-theme-lg">
+						Try Again
+					</button>
+					<button
+						@click.stop="emit('leave')"
+						class="px-8 py-3 rounded-full font-bold text-sm tracking-widest uppercase text-content-secondary hover:text-content transition">
+						Leave
+					</button>
+				</div>
+			</div>
 
 			<!-- Permission gate -->
 			<div

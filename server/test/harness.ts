@@ -93,6 +93,7 @@ export async function startApp() {
       get: (u: string) => call('GET', u),
       post: (u: string, b: unknown = {}) => call('POST', u, b),
       patch: (u: string, b: unknown) => call('PATCH', u, b),
+      delete: (u: string) => call('DELETE', u),
     };
   }
 

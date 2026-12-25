@@ -18,7 +18,7 @@ import { voiceService } from '@/services/voiceService'
 import { playbackSpeed } from '@/state/playback'
 import { auth } from '@/state/auth'
 import { useRouter } from 'vue-router'
-import { sessionsApi, type Session } from '@/api/sessions'
+import { sessionsApi, TRAINING_SLUG, type Session } from '@/api/sessions'
 
 // Composables — each owns its service layer and exposes a controlled interface.
 import { useTheaterControls } from '@/composables/useTheaterControls'
@@ -80,6 +80,8 @@ const showBeginButton = ref(false)
 // Loading UI
 const loadingMessage = ref('Preparing Session')
 const loadingProgress = ref(0)
+/** Set when a required device failed; the listener can retry or leave. */
+const deviceProblem = ref<string | null>(null)
 const showLoadingContent = ref(false)
 
 const currentScene = computed(() => {
@@ -104,6 +106,15 @@ const isPlayingComputed = computed(
 		state.value !== SessionState.INITIALIZING,
 )
 
+/** Before the first scene and after the last there is nothing to steer. */
+const inProgress = computed(
+	() =>
+		state.value === SessionState.INSTRUCTING ||
+		state.value === SessionState.VALIDATING ||
+		state.value === SessionState.REINFORCING_POS ||
+		state.value === SessionState.REINFORCING_NEG,
+)
+
 // Outward state contract — events only, no ref leaking.
 watch(sceneIndex, i => emit('scene-change', i))
 watch(isPlayingComputed, p => emit('playing-change', p), { immediate: false })
@@ -126,7 +137,22 @@ provide('sessionReport', scoring.sessionReport)
 // Cleanup
 // ---------------------------------------------------------------------------
 
+/** Set once the listener has left. Nothing may start after that. */
+let closed = false
+/** Timers for starting and leaving, as opposed to moving between scenes. */
+const timers = new Set<number>()
+function later(fn: () => void, ms: number) {
+	const id = window.setTimeout(() => { timers.delete(id); fn() }, ms)
+	timers.add(id)
+}
+function clearTimers() {
+	timers.forEach(clearTimeout)
+	timers.clear()
+}
+
 function cleanupSession(fadeDuration = 0.5) {
+	clearTimers()
+	scoring.stopTracking()
 	if (timerRef.value) { clearTimeout(timerRef.value); timerRef.value = null }
 	if (transitionTimerRef.value) { clearTimeout(transitionTimerRef.value); transitionTimerRef.value = null }
 	isTransitioningBetweenScenes.value = false
@@ -141,37 +167,77 @@ function cleanupSession(fadeDuration = 0.5) {
 	biofeedback.stopDevices()
 }
 
+function close() {
+	closed = true
+	cleanupSession(0)
+}
+
 function exitSession() {
 	emit('exit')
-	cleanupSession(0)
+	close()
 	router.push('/sessions')
 }
 
-onUnmounted(() => cleanupSession(0))
+onUnmounted(close)
 
 // ---------------------------------------------------------------------------
 // Playback controls
 // ---------------------------------------------------------------------------
 
+/** Where to resume, when paused on the way to another scene. */
+let resumeIndex: number | null = null
+let transitionTarget = 0
+
 function handlePause() {
 	isPaused.value = true
+	scoring.setPaused(true)
 	if (timerRef.value) clearTimeout(timerRef.value)
+	if (transitionTimerRef.value) {
+		clearTimeout(transitionTimerRef.value)
+		transitionTimerRef.value = null
+		resumeIndex = transitionTarget
+	}
 	currentScene.value?.stop()
 }
 
 function handlePlay() {
+	if (state.value === SessionState.FINISHED) return playAgain()
 	isPaused.value = false
-	nextScene(sceneIndex.value)
+	// Still loading: playback begins by itself when that is done.
+	if (!inProgress.value) return
+	scoring.setPaused(false)
+	nextScene(resumeIndex ?? sceneIndex.value)
 }
 
 function handleRestart() {
+	if (state.value === SessionState.FINISHED) return playAgain()
 	isPaused.value = false
+	if (!inProgress.value) return
+	scoring.resetForSession()
 	nextScene(0)
+}
+
+/** Start over after the end, when sound and devices have been shut down. */
+function playAgain() {
+	clearTimers()
+	isPaused.value = false
+	scoring.resetForSession()
+	initSession()
+}
+
+function selectScene(index: number) {
+	if (!inProgress.value) return
+	if (isPaused.value) {
+		isPaused.value = false
+		scoring.setPaused(false)
+	}
+	nextScene(index)
 }
 
 function handleScreenClick(e: MouseEvent) {
 	if (biofeedback.showPermissionRequest.value) return
 	if (state.value === SessionState.SELECTION) return
+	if (props.embedded) return
 
 	controls.showControls()
 
@@ -180,9 +246,9 @@ function handleScreenClick(e: MouseEvent) {
 	const threshold = width * 0.25
 
 	if (x < threshold) {
-		if (sceneIndex.value > 0) nextScene(sceneIndex.value - 1)
+		if (sceneIndex.value > 0) selectScene(sceneIndex.value - 1)
 	} else if (x > width - threshold) {
-		if (sceneIndex.value < sessionScenes.value.length - 1) nextScene(sceneIndex.value + 1)
+		if (sceneIndex.value < sessionScenes.value.length - 1) selectScene(sceneIndex.value + 1)
 	}
 }
 
@@ -204,6 +270,7 @@ function transitionToScene(index: number, cooldown: number) {
 	const fadeMs = rawFade / playbackSpeed.value
 
 	isTransitioningBetweenScenes.value = true
+	transitionTarget = index
 	if (transitionTimerRef.value) clearTimeout(transitionTimerRef.value)
 
 	transitionTimerRef.value = window.setTimeout(() => {
@@ -221,6 +288,9 @@ function nextScene(index: number) {
 
 	if (transitionTimerRef.value) { clearTimeout(transitionTimerRef.value); transitionTimerRef.value = null }
 	isTransitioningBetweenScenes.value = false
+	resumeIndex = null
+	if (timerRef.value) clearTimeout(timerRef.value)
+	syncFromEditor()
 
 	const isSequential = index === sceneIndex.value + 1
 
@@ -238,13 +308,20 @@ function nextScene(index: number) {
 	if (index >= sessionScenes.value.length) {
 		currentScene.value?.stop()
 		sceneIndex.value = index
-		setTimeout(() => finishSession(), 3000 / playbackSpeed.value)
+		timerRef.value = window.setTimeout(finishSession, 3000 / playbackSpeed.value)
 		return
 	}
 
 	currentScene.value?.stop()
 	sceneIndex.value = index
 	state.value = SessionState.INSTRUCTING
+
+	// The editor's preview follows the writer without playing: show the scene,
+	// but start no voice, sound or haptics until they press play.
+	if (props.embedded && isPaused.value) {
+		showStill()
+		return
+	}
 
 	// Delegate to composables.
 	if (currentScene.value) {
@@ -254,8 +331,6 @@ function nextScene(index: number) {
 		haptics.applySceneOverride(currentScene.value)
 		haptics.reconcileHaptics(index, currentScene.value, isSequential)
 	}
-
-	if (timerRef.value) clearTimeout(timerRef.value)
 
 	timerRef.value = window.setTimeout(() => {
 		state.value = SessionState.VALIDATING
@@ -281,6 +356,30 @@ function nextScene(index: number) {
 		}
 	}, 500 / playbackSpeed.value)
 }
+
+function showStill() {
+	const scene = currentScene.value
+	if (!scene) return
+	const text = scene.config.text
+	scene.activeText.value = (Array.isArray(text) ? text[0] : text) ?? ''
+	scene.isTextVisible.value = true
+}
+
+/**
+ * The editor hands over a new document after a save or undo. Take it on without
+ * remounting, and pick up scene timings, which each Scene copies.
+ */
+function syncFromEditor() {
+	if (!props.embedded || !props.program) return
+	activeSession.value = props.program
+	for (const scene of sessionScenes.value) {
+		const block = props.program.scenes.find(s => s.id === scene.id)
+		if (!block) continue
+		scene.config = block.config ?? {}
+		scene.region = block.region
+	}
+}
+watch(() => props.program, syncFromEditor)
 
 // ---------------------------------------------------------------------------
 // Reinforcement (bridges scoring → scene progression)
@@ -328,9 +427,8 @@ function finishSession() {
 		return
 	}
 
-	scoring.finishSession(
+	const saved = scoring.finishSession(
 		activeSession.value!.id,
-		activeSession.value!.title,
 		props.subjectId,
 		sessionScenes.value,
 		activeSession.value!.scenes.length,
@@ -338,18 +436,19 @@ function finishSession() {
 
 	audio.fadeOutAll(3)
 	haptics.fadeOutAll(3)
+	biofeedback.stopDevices()
 
-	// Refresh user stats (level/xp) after server recalculation
-	auth.refreshUser()
+	// The new level and points are ready once the run has been saved.
+	if (auth.state.user) saved.then(() => auth.refreshUser())
 
 	// Initial training session: show session selector instead of exiting
-	if (activeSession.value!.slug === 'initial-training-short') {
+	if (activeSession.value!.slug === TRAINING_SLUG) {
 		state.value = SessionState.SELECTION
 		return
 	}
 
 	state.value = SessionState.FINISHED
-	setTimeout(() => exitSession(), 10000 / playbackSpeed.value)
+	later(exitSession, 10000 / playbackSpeed.value)
 }
 
 // ---------------------------------------------------------------------------
@@ -361,14 +460,12 @@ async function handleSessionSelect(program: Session) {
 
 	activeSession.value = program
 	scoring.resetForSession()
+	haptics.stopAll()
+	sessionScenes.value = []
+	sceneIndex.value = 0
 
-	await audio.switchSession(program)
-	haptics.switchSession(program)
-
-	sessionScenes.value = program.scenes.map(
-		s => new Scene(s, { skipBehaviors: !biofeedbackEnabled.value, devices: defaultDeviceContext }),
-	)
-	nextScene(0)
+	// It may need other devices and sounds than the session just played.
+	await initSession()
 }
 
 // ---------------------------------------------------------------------------
@@ -376,54 +473,55 @@ async function handleSessionSelect(program: Session) {
 // ---------------------------------------------------------------------------
 
 async function initSession() {
-	if (!activeSession.value) return
+	if (!activeSession.value || closed) return
 	console.log('[Theater] Starting initSession')
 
 	state.value = SessionState.INITIALIZING
 	loadingProgress.value = 0
+	deviceProblem.value = null
 	showLoadingContent.value = false
-	setTimeout(() => { showLoadingContent.value = true }, 100)
+	later(() => { showLoadingContent.value = true }, 100)
 
 	// 1. Detect required hardware.
 	const needs = biofeedback.detectRequiredDevices(activeSession.value)
-	const needsAudio =
-		activeSession.value.audio?.musicTrack !== 'none' || !!activeSession.value.audio?.binaural
-	const needsHaptics = activeSession.value.scenes.some(s => (s.config.haptics?.events?.length ?? 0) > 0)
+	const { needsHaptics } = needs
 
-	console.log('[Theater] Hardware Requirements:', { ...needs, needsAudio, needsHaptics })
+	console.log('[Theater] Hardware Requirements:', needs)
 
 	// 2. Permission gate (non-embedded only).
 	if (!props.embedded) {
+		haptics.setup(activeSession.value)
 		// If haptics needed, set up the scan callback so it runs inside the user gesture
 		if (needsHaptics) {
-			haptics.setup(activeSession.value)
 			biofeedback.setOnGrantHaptics(async () => {
 				await haptics.connect()
 			})
 		}
 		loadingMessage.value = 'Enable Biofeedback'
-		await biofeedback.requestPermissions({ ...needs, needsHaptics })
+		await biofeedback.requestPermissions(needs)
 		loadingMessage.value = 'Preparing Session'
+		if (closed) return
 	}
 
 	loadingProgress.value = 20
 
 	// 3. Audio setup.
-	if (needsAudio) {
-		try {
-			await audio.setup(activeSession.value)
-		} catch (e) {
-			console.warn('Audio Initialization Failed', e)
-		}
+	try {
+		await audio.setup(activeSession.value)
+	} catch (e) {
+		console.warn('Audio Initialization Failed', e)
 	}
+	if (closed) return audio.stopAll(0)
 	loadingProgress.value = 50
 
-
 	// 4. Device init.
-	const devicesOk = await biofeedback.initDevices(needs, props.embedded)
-	if (!devicesOk) {
-		alert('Required device access was denied. Please enable it in your browser settings.')
-		emit('exit')
+	const problem = await biofeedback.initDevices(needs, props.embedded)
+	if (closed) return biofeedback.stopDevices()
+	if (problem) {
+		audio.stopAll()
+		biofeedback.stopDevices()
+		loadingMessage.value = 'Session Paused'
+		deviceProblem.value = problem
 		return
 	}
 	loadingProgress.value = 90
@@ -447,13 +545,15 @@ async function initSession() {
 			})
 		})
 		loadingMessage.value = 'Preparing Session'
+		if (closed) return
 	}
 
 	// 7. Kick off scene 0.
-	setTimeout(() => {
+	later(() => {
 		showLoadingContent.value = false
-		setTimeout(() => {
+		later(() => {
 			console.log('[Theater] Starting first scene')
+			if (!props.embedded) isPaused.value = false // paused before there was anything to pause
 			nextScene(0)
 		}, 1200 / playbackSpeed.value)
 	}, 500 / playbackSpeed.value)
@@ -477,13 +577,16 @@ onMounted(async () => {
 		}
 	}
 
+	if (closed) return
 	if (!activeSession.value) { exitSession(); return }
 
-	try {
-		const list = await sessionsApi.list({ status: 'published', limit: 200 })
-		FULL_SESSIONS.value = list.items.filter(s => s.slug !== 'initial-training-short')
-	} catch (e) {
-		console.warn('[Theater] Failed to load session list', e)
+	// The training session ends by offering the others.
+	const trainingId = activeSession.value.id
+	if (!props.embedded && activeSession.value.slug === TRAINING_SLUG) {
+		sessionsApi
+			.listAll({ status: 'published' })
+			.then(all => { FULL_SESSIONS.value = all.filter(s => s.id !== trainingId) })
+			.catch(e => console.warn('[Theater] Failed to load session list', e))
 	}
 
 	if (props.initialMuted) {
@@ -494,12 +597,8 @@ onMounted(async () => {
 		try { document.documentElement.requestFullscreen().catch(() => {}) } catch {}
 	}
 
+	// Escape is handled by the transport control.
 	initSession()
-
-	const handleKeyDown = (e: KeyboardEvent) => {
-		if (e.key === 'Escape') exitSession()
-	}
-	window.addEventListener('keydown', handleKeyDown)
 })
 
 // ---------------------------------------------------------------------------
@@ -593,7 +692,10 @@ defineExpose({ jumpToScene, play: handlePlay, pause: handlePause, restart: handl
 				:permission-label="biofeedback.permissionLabel.value"
 				:show-begin-button="showBeginButton"
 				:theme="currentResolvedTheme"
+				:problem="deviceProblem"
 				@grant-access="biofeedback.handleGrantAccess"
+				@retry="initSession"
+				@leave="exitSession"
 				@begin="handleBegin"
 			/>
 		</Transition>
@@ -681,7 +783,7 @@ defineExpose({ jumpToScene, play: handlePlay, pause: handlePause, restart: handl
 				@play="handlePlay"
 				@pause="handlePause"
 				@restart="handleRestart"
-				@select="nextScene"
+				@select="selectScene"
 				@menu-toggle="val => (controls.isMenuOpen.value = val)"
 				@hide="controls.controlsVisible.value = false"
 				@exit="exitSession"

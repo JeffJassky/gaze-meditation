@@ -1,10 +1,22 @@
 import { Router } from 'express';
 import { requireAuth } from '../auth/middleware.js';
-import { User, publicUser, publicProfile, redactSettings, replacePassword, type UserDoc } from '../models/User.js';
-import { Playlist, publicPlaylist } from '../models/Playlist.js';
+import {
+  EMAIL_PATTERN,
+  MIN_PASSWORD_LENGTH,
+  User,
+  USERNAME_PATTERN,
+  publicProfile,
+  publicUser,
+  redactSettings,
+  replacePassword,
+  takenError,
+  withCurrentStreak,
+  type UserDoc,
+} from '../models/User.js';
+import { Playlist, publicPlaylists } from '../models/Playlist.js';
 import { Asset } from '../models/Asset.js';
 import { getObject } from '../services/storage.js';
-import { sendMail } from '../services/mail.js';
+import { trySendMail } from '../services/mail.js';
 import { config } from '../config.js';
 import { EMAIL_VERIFY_TTL_MS, newToken } from '../lib/tokens.js';
 import { ownerOfKey } from '../lib/mediaAccess.js';
@@ -12,8 +24,12 @@ import { ownerOfKey } from '../lib/mediaAccess.js';
 export const usersRouter = Router();
 
 /** GET /users/me */
-usersRouter.get('/me', requireAuth, (req, res) => {
-  res.json(publicUser(req.user as UserDoc));
+usersRouter.get('/me', requireAuth, async (req, res, next) => {
+  try {
+    res.json(publicUser(await withCurrentStreak(req.user as UserDoc)));
+  } catch (err) {
+    next(err);
+  }
 });
 
 /** PATCH /users/me — update username, bio, avatarAssetKey */
@@ -24,7 +40,7 @@ usersRouter.patch('/me', requireAuth, async (req, res, next) => {
 
     if (typeof username === 'string' && username.trim() && username.trim() !== user.username) {
       const clean = username.trim();
-      if (!/^[a-zA-Z0-9_.-]{2,32}$/.test(clean)) {
+      if (!USERNAME_PATTERN.test(clean)) {
         return res.status(400).json({ error: 'invalid_username' });
       }
       if (await User.findOne({ username: clean, _id: { $ne: user._id } })) {
@@ -54,6 +70,8 @@ usersRouter.patch('/me', requireAuth, async (req, res, next) => {
     await user.save();
     res.json(publicUser(user));
   } catch (err) {
+    const taken = takenError(err);
+    if (taken) return res.status(409).json({ error: taken });
     next(err);
   }
 });
@@ -68,7 +86,7 @@ usersRouter.post('/me/email', requireAuth, async (req, res, next) => {
     const { email } = req.body ?? {};
     if (!email) return res.status(400).json({ error: 'email_required' });
     const clean = String(email).toLowerCase().trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+    if (!EMAIL_PATTERN.test(clean)) {
       return res.status(400).json({ error: 'invalid_email' });
     }
 
@@ -76,9 +94,26 @@ usersRouter.post('/me/email', requireAuth, async (req, res, next) => {
     if (taken) return res.status(409).json({ error: 'email_taken' });
 
     const token = newToken();
+    // An address that was never confirmed is simply replaced, which also lets
+    // people ask for a new link once the first has expired.
+    const isChange = !!user.email && !!user.emailVerifiedAt;
 
-    if (!user.email) {
-      // Initial email set: store directly but unverified, use emailVerificationToken path.
+    // Send first, so an address nobody can confirm is never saved.
+    const sent = await trySendMail({
+      to: clean,
+      subject: `Verify your ${config.mail.appName} email`,
+      template: 'transactional',
+      data: {
+        heading: 'Confirm your email',
+        body: `Confirm this address to ${isChange ? 'complete your email change' : 'verify your account'}.`,
+        ctaLabel: 'Verify email',
+        ctaUrl: `${config.mail.appUrl}/verify-email?token=${token}`,
+      },
+    });
+    if (!sent) return res.status(502).json({ error: 'verification_email_not_sent' });
+
+    if (!isChange) {
+      // Store directly but unverified, use emailVerificationToken path.
       user.email = clean;
       user.emailVerifiedAt = null;
       user.emailVerificationToken = token;
@@ -91,20 +126,10 @@ usersRouter.post('/me/email', requireAuth, async (req, res, next) => {
     }
     await user.save();
 
-    await sendMail({
-      to: clean,
-      subject: `Verify your ${config.mail.appName} email`,
-      template: 'transactional',
-      data: {
-        heading: 'Confirm your email',
-        body: `Confirm this address to ${user.pendingEmail ? 'complete your email change' : 'verify your account'}.`,
-        ctaLabel: 'Verify email',
-        ctaUrl: `${config.mail.appUrl}/verify-email?token=${token}`,
-      },
-    });
-
     res.json(publicUser(user));
   } catch (err) {
+    const taken = takenError(err);
+    if (taken) return res.status(409).json({ error: taken });
     next(err);
   }
 });
@@ -134,7 +159,7 @@ usersRouter.post('/me/password', requireAuth, async (req, res, next) => {
     if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
       return res.status(400).json({ error: 'current_and_new_password_required' });
     }
-    if (newPassword.length < 8) {
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
       return res.status(400).json({ error: 'password_too_short' });
     }
     const ok = await user.verifyPassword(currentPassword);
@@ -200,16 +225,15 @@ usersRouter.patch('/me/settings', requireAuth, async (req, res, next) => {
 });
 
 /** GET /users/me/stats — own cached stats for nav badge */
-usersRouter.get('/me/stats', requireAuth, (req, res) => {
-  const user = req.user as UserDoc;
-  res.json({
-    xp: user.xp ?? 0,
-    level: user.level ?? 0,
-    levelProgress: user.levelProgress ?? 0,
-    currentStreak: user.currentStreak ?? 0,
-    totalSessions: user.totalSessions ?? 0,
-    totalMinutes: user.totalMinutes ?? 0,
-  });
+usersRouter.get('/me/stats', requireAuth, async (req, res, next) => {
+  try {
+    const { xp, level, levelProgress, currentStreak, totalSessions, totalMinutes } = publicUser(
+      await withCurrentStreak(req.user as UserDoc),
+    );
+    res.json({ xp, level, levelProgress, currentStreak, totalSessions, totalMinutes });
+  } catch (err) {
+    next(err);
+  }
 });
 
 /**
@@ -266,8 +290,8 @@ usersRouter.get('/:username/profile', async (req, res, next) => {
       .limit(20);
 
     res.json({
-      user: publicProfile(user),
-      playlists: playlists.map(publicPlaylist),
+      user: publicProfile(await withCurrentStreak(user)),
+      playlists: await publicPlaylists(playlists, (req.user as UserDoc | undefined)?.id ?? null),
     });
   } catch (err) {
     next(err);

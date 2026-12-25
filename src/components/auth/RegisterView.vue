@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { ref } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import { auth } from '@/state/auth'
@@ -18,7 +19,7 @@ async function submit() {
 		await auth.register(username.value.trim(), password.value, email.value.trim() || undefined)
 		router.push('/home')
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	} finally {
 		submitting.value = false
 	}

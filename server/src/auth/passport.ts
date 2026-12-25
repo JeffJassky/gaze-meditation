@@ -6,6 +6,10 @@ export function configurePassport(): void {
   passport.use(
     new LocalStrategy({ usernameField: 'username' }, async (username, password, done) => {
       try {
+        // JSON bodies can carry any type here.
+        if (typeof username !== 'string' || typeof password !== 'string') {
+          return done(null, false, { message: 'invalid_credentials' });
+        }
         const user = await User.findOne({ username: username.trim() });
         if (!user) return done(null, false, { message: 'invalid_credentials' });
         const ok = await user.verifyPassword(password);

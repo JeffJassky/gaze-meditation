@@ -16,6 +16,10 @@ export function useTheaterAudio(
 ) {
 	const activeFxStops = ref<Set<(fade?: number) => void>>(new Set())
 	const activeSoundboardStops = ref(new Map<string, (fade?: number) => void>())
+	/** Samples still loading. Stopping one drops its entry, so it never starts. */
+	const loadingSamples = new Map<string, symbol>()
+	/** Bumped when everything stops, so sounds still loading then stay silent. */
+	let playback = 0
 	const soundboardErrors = ref<Set<string>>(new Set())
 	const activeSoundboardIds = computed(() =>
 		Array.from(activeSoundboardStops.value.keys()),
@@ -33,7 +37,7 @@ export function useTheaterAudio(
 
 	// --- Public API ------------------------------------------------------------
 
-	/** Set up the audio context, music looper, binaural and preload soundboard. */
+	/** Set up the audio context, music, binaural and samples for a session. */
 	async function setup(session: Session) {
 		await audioSession.setup()
 
@@ -46,6 +50,8 @@ export function useTheaterAudio(
 			} catch (e) {
 				console.warn(`[TheaterAudio] Failed to start music track: ${session.audio.musicTrack}`, e)
 			}
+		} else {
+			audioSession.musicLooper.stop(2)
 		}
 
 		// Preload & validate soundboard samples.
@@ -73,7 +79,12 @@ export function useTheaterAudio(
 		}
 
 		const bConfig = session.audio?.binaural
-		if (bConfig?.enabled !== false) {
+		if (bConfig?.enabled === false) {
+			audioSession.binaural.stop(2)
+		} else if (audioSession.binaural.isActive) {
+			audioSession.binaural.setBeatFrequency(bConfig?.hertz ?? 6)
+			audioSession.binaural.setVolume(bConfig?.volume ?? 0.5)
+		} else {
 			audioSession.binaural.start({
 				carrierFreq: 100,
 				beatFreq: bConfig?.hertz ?? 6,
@@ -108,6 +119,9 @@ export function useTheaterAudio(
 		const currentActiveIDs = Array.from(activeSoundboardStops.value.keys())
 
 		// 1. Stop sounds that shouldn't be playing.
+		for (const id of [...loadingSamples.keys()]) {
+			if (!expectedLoops.has(id) && (isLoopingSample(id) || !isSequential)) loadingSamples.delete(id)
+		}
 		for (const id of currentActiveIDs) {
 			const isLoop = isLoopingSample(id)
 			if (isLoop && !expectedLoops.has(id)) {
@@ -123,7 +137,7 @@ export function useTheaterAudio(
 
 		// 2. Start expected loops that aren't playing.
 		for (const id of expectedLoops) {
-			if (!activeSoundboardStops.value.has(id)) {
+			if (!activeSoundboardStops.value.has(id) && !loadingSamples.has(id)) {
 				startSample(id)
 			}
 		}
@@ -138,6 +152,7 @@ export function useTheaterAudio(
 					const stop = activeSoundboardStops.value.get(evt.id)
 					stop?.(0.5)
 					activeSoundboardStops.value.delete(evt.id)
+					loadingSamples.delete(evt.id)
 				}
 			}
 		}
@@ -147,8 +162,10 @@ export function useTheaterAudio(
 	function playSceneFx(scene: Scene) {
 		const fx = scene?.config?.audio?.fx
 		if (!fx) return
+		const startedIn = playback
 		playOneShot(audioSession, fx.path, 'fx', fx.volume ?? 1, fx.loop ?? false)
 			.then(control => {
+				if (startedIn !== playback) return control.stop(0)
 				activeFxStops.value.add(control.stop)
 				control.promise.then(() => activeFxStops.value.delete(control.stop))
 			})
@@ -168,62 +185,10 @@ export function useTheaterAudio(
 		}
 	}
 
-	/** Switch music/binaural/soundboard/master-audio when transitioning to a new session. */
-	async function switchSession(session: Session) {
-		if (session.audio?.musicTrack && session.audio.musicTrack !== 'none') {
-			try {
-				await audioSession.musicLooper.start({
-					track: session.audio.musicTrack,
-					volume: 0.8,
-				})
-			} catch (e) {
-				console.warn('[TheaterAudio] Failed to update music track', e)
-			}
-		} else {
-			audioSession.musicLooper.stop(2)
-		}
-
-		// Preload master audio buffer for session-level voice mode.
-		if (session.masterAudio?.key) {
-			try {
-				await audioSession.loadBuffer(session.masterAudio.key)
-			} catch (e) {
-				console.warn('[TheaterAudio] Failed to preload master audio on session switch', e)
-			}
-		}
-
-		// Preload & validate soundboard samples.
-		soundboardErrors.value.clear()
-		if (session.audio?.soundboard) {
-			await Promise.allSettled(
-				session.audio.soundboard.map(async sample => {
-					try {
-						await audioSession.loadBuffer(sample.path)
-					} catch (e) {
-						console.error(`[TheaterAudio] Failed to load soundboard sample: ${sample.id}`, e)
-						soundboardErrors.value.add(sample.id)
-					}
-				}),
-			)
-		}
-
-		const bConfig = session.audio?.binaural
-		if (bConfig) {
-			if (audioSession.binaural.isActive) {
-				audioSession.binaural.setBeatFrequency(bConfig.hertz ?? 6)
-				audioSession.binaural.setVolume(bConfig.volume ?? 0.5)
-			} else {
-				audioSession.binaural.start({
-					carrierFreq: 100,
-					beatFreq: bConfig.hertz ?? 6,
-					volume: bConfig.volume ?? 0.5,
-				})
-			}
-		}
-	}
-
 	/** Fade-out everything for session finish. */
 	function fadeOutAll(fadeDuration: number = 3) {
+		playback++
+		loadingSamples.clear()
 		audioSession.binaural.stop(fadeDuration)
 		audioSession.musicLooper.stop(fadeDuration)
 		activeFxStops.value.forEach(stop => stop(fadeDuration))
@@ -232,6 +197,8 @@ export function useTheaterAudio(
 
 	/** Hard-stop everything (cleanup / unmount). */
 	function stopAll(fadeDuration: number = 0.5) {
+		playback++
+		loadingSamples.clear()
 		audioSession.binaural.stop(fadeDuration)
 		audioSession.musicLooper.stop(fadeDuration)
 		activeFxStops.value.forEach(stop => stop(fadeDuration))
@@ -270,6 +237,8 @@ export function useTheaterAudio(
 	function startSample(id: string) {
 		const sample = getSoundboardSample(id)
 		if (!sample) return
+		const token = Symbol(id)
+		loadingSamples.set(id, token)
 		playOneShot(
 			audioSession,
 			sample.path,
@@ -279,6 +248,8 @@ export function useTheaterAudio(
 			sample.fadeInDuration ?? 0,
 		)
 			.then(control => {
+				if (loadingSamples.get(id) !== token) return control.stop(0)
+				loadingSamples.delete(id)
 				activeSoundboardStops.value.set(id, control.stop)
 				control.promise.then(() => {
 					if (activeSoundboardStops.value.get(id) === control.stop) {
@@ -286,7 +257,10 @@ export function useTheaterAudio(
 					}
 				})
 			})
-			.catch(e => console.warn(`[TheaterAudio] Failed to start ${id}`, e))
+			.catch(e => {
+				if (loadingSamples.get(id) === token) loadingSamples.delete(id)
+				console.warn(`[TheaterAudio] Failed to start ${id}`, e)
+			})
 	}
 
 	return {
@@ -300,7 +274,6 @@ export function useTheaterAudio(
 		reconcileSoundboard,
 		playSceneFx,
 		toggleSoundboardSample,
-		switchSession,
 		fadeOutAll,
 		stopAll,
 		setMasterVolume,

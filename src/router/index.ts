@@ -42,9 +42,7 @@ const routes = [
   },
   {
     path: '/subjects',
-    name: 'subjects',
-    component: Dashboard,
-    props: { initialTab: 'users' }
+    redirect: '/home'
   },
   {
     path: '/debug',
@@ -62,7 +60,7 @@ const routes = [
   { path: '/login', name: 'login', component: LoginView, meta: { guestOnly: true } },
   { path: '/register', name: 'register', component: RegisterView, meta: { guestOnly: true } },
   { path: '/forgot-password', name: 'forgot-password', component: ForgotPasswordView, meta: { guestOnly: true } },
-  { path: '/reset-password', name: 'reset-password', component: ResetPasswordView, meta: { guestOnly: true } },
+  { path: '/reset-password', name: 'reset-password', component: ResetPasswordView },
   { path: '/verify-email', name: 'verify-email', component: VerifyEmailView },
   { path: '/account', name: 'account', component: AccountView, meta: { requiresAuth: true } },
 

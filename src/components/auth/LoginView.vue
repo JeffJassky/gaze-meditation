@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { ref } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import { auth } from '@/state/auth'
@@ -15,10 +16,11 @@ async function submit() {
 	submitting.value = true
 	try {
 		await auth.login(username.value.trim(), password.value)
-		const next = (router.currentRoute.value.query.next as string) || '/home'
-		router.push(next)
+		// Only ever go on to a page of this site.
+		const { next } = router.currentRoute.value.query
+		router.push(typeof next === 'string' && /^\/(?![\/\\])/.test(next) ? next : '/home')
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	} finally {
 		submitting.value = false
 	}

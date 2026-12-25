@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { computed, inject, ref } from 'vue'
 import { su } from '@/components/ui/studioUi'
 import type { SessionAsset } from '@/api/sessions'
@@ -101,7 +102,7 @@ async function doUpload(file: File) {
 		emit('update:modelValue', key)
 		open.value = false
 	} catch (e) {
-		uploadError.value = (e as Error).message
+		uploadError.value = errorMessage(e)
 	} finally {
 		uploading.value = false
 	}

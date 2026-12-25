@@ -9,6 +9,19 @@ type TrackInstance = {
 	config: AudioSessionConfig
 }
 
+/**
+ * Where a track loops. The defaults skip 10s at each end and crossfade for 10s,
+ * which needs a long track. Shorter ones loop whole with a shorter crossfade;
+ * otherwise each copy would be due to restart as soon as it began.
+ */
+function loopPoints({ loop }: AudioSessionConfig, { duration }: AudioBuffer) {
+	const trim = duration >= 60 ? 10 : 0
+	const inPoint = loop?.inPoint ?? trim
+	const outPoint = loop?.outPoint ?? duration - trim
+	const fade = Math.min(loop?.crossfadeDuration ?? 10, Math.max(0, outPoint - inPoint) / 3)
+	return { inPoint, outPoint, fade }
+}
+
 export class MusicLooper {
 	private session: AudioSession
 	private current?: TrackInstance
@@ -60,7 +73,7 @@ export class MusicLooper {
 		// Ensure we don't schedule in the past.
 		const startTime = scheduledTime ? Math.max(scheduledTime, now) : now
 		
-		const fade = config.loop?.crossfadeDuration ?? 10
+		const { inPoint, fade } = loopPoints(config, buffer)
 		const volume = config.volume ?? 1
 
 		const source = ctx.createBufferSource()
@@ -76,7 +89,6 @@ export class MusicLooper {
 		// Ramp to target volume over 'fade' duration
 		gain.gain.linearRampToValueAtTime(volume, startTime + fade)
 
-		const inPoint = config.loop?.inPoint ?? 10
 		source.start(startTime, inPoint)
 
 		if (this.current) {
@@ -123,10 +135,7 @@ export class MusicLooper {
 
 	private scheduleLoop(track: TrackInstance) {
 		const { buffer, config, startTime } = track
-		const fade = config.loop?.crossfadeDuration ?? 10
-
-		const inPoint = config.loop?.inPoint ?? 10
-		const outPoint = config.loop?.outPoint ?? buffer.duration - 10
+		const { inPoint, outPoint, fade } = loopPoints(config, buffer)
 
 		// The next track should start when this one reaches (outPoint - fade)
 		// relative to its start.

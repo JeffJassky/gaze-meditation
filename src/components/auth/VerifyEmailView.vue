@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { onMounted, ref } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
 import { authApi } from '@/api/auth'
@@ -28,7 +29,7 @@ onMounted(async () => {
 		}
 	} catch (e) {
 		status.value = 'error'
-		message.value = (e as Error).message
+		message.value = errorMessage(e)
 	}
 })
 </script>

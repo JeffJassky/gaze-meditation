@@ -164,6 +164,8 @@ class VoiceService {
 				resolveGen = resolve
 				rejectGen = reject
 			})
+			// Failures are handled below; only a preload also awaits this.
+			this.generatingPromise.catch(() => {})
 
 			try {
 				const res = await voiceFetch({

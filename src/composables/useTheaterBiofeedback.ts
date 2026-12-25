@@ -3,6 +3,17 @@ import { Scene } from '@/core/Scene'
 import { camera, microphone, accelerometer } from '@/devices'
 import type { Session } from '../api/sessions'
 
+function deviceProblem(device: 'camera' | 'microphone', e: unknown): string {
+	const { name, message } = (e ?? {}) as { name?: string; message?: string }
+	if (message === 'Speech API not supported')
+		return 'This session listens for your voice, which this browser cannot do. Try Chrome, Edge or Safari.'
+	if (name === 'NotAllowedError')
+		return `This session needs your ${device}, but access is blocked. Allow it in your browser's site settings, then try again.`
+	if (name === 'NotFoundError')
+		return `This session needs a ${device}, but none was found. Connect one, then try again.`
+	return `Your ${device} could not be started. Close other apps that may be using it, then try again.`
+}
+
 /**
  * Device lifecycle for biofeedback hardware: camera, microphone, accelerometer.
  *
@@ -41,7 +52,10 @@ export function useTheaterBiofeedback(
 		let needsCamera = false
 		let needsMicrophone = false
 		let needsAccelerometer = false
-		const needsHaptics = session.scenes.some(s => (s.config.haptics?.events?.length ?? 0) > 0)
+		const needsHaptics =
+			!!session.haptics?.onBehaviorSuccess ||
+			!!session.haptics?.onBehaviorFail ||
+			session.scenes.some(s => (s.config.haptics?.events?.length ?? 0) > 0)
 
 		if (biofeedbackEnabled.value) {
 			for (const s of session.scenes) {
@@ -142,18 +156,18 @@ export function useTheaterBiofeedback(
 
 	/**
 	 * Initialize devices that are needed.
-	 * Returns false if a required device failed and should abort.
+	 * Returns what is wrong, in words, if a required device failed.
 	 */
 	async function initDevices(
 		needs: { needsCamera: boolean; needsMicrophone: boolean },
 		embedded: boolean,
-	): Promise<boolean> {
+	): Promise<string | null> {
 		if (needs.needsMicrophone) {
 			try {
 				await microphone.start()
 			} catch (e) {
 				console.warn('Speech Initialization Failed', e)
-				if (!embedded) return false
+				if (!embedded) return deviceProblem('microphone', e)
 			}
 		}
 
@@ -162,11 +176,11 @@ export function useTheaterBiofeedback(
 				await camera.start()
 			} catch (e) {
 				console.error('Camera Initialization Failed', e)
-				if (!embedded) return false
+				if (!embedded) return deviceProblem('camera', e)
 			}
 		}
 
-		return true
+		return null
 	}
 
 	/** Stop all hardware devices. */

@@ -43,6 +43,16 @@ export type CreateSessionRunInput = Partial<Omit<SessionRun, 'id' | 'owner' | 'c
 export const historyApi = {
 	list: (params: { limit?: number; page?: number; programId?: string } = {}) =>
 		apiRequest<SessionRunListResult>(`/history${qs(params)}`),
+	/** Every run: the server returns at most 100 at a time. */
+	listAll: async () => {
+		const all = new Map<string, SessionRun>()
+		for (let page = 1; ; page++) {
+			const res = await historyApi.list({ limit: 100, page })
+			for (const r of res.items) all.set(r.id, r)
+			if (!res.hasMore) return [...all.values()]
+		}
+	},
+	/** One run with its measurements, which lists leave out. */
 	get: (id: string) => apiRequest<SessionRun>(`/history/${id}`),
 	create: (body: CreateSessionRunInput) =>
 		apiRequest<SessionRun>('/history', { method: 'POST', body: JSON.stringify(body) }),

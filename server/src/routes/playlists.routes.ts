@@ -3,7 +3,9 @@ import { Types } from 'mongoose';
 import { requireAuth } from '../auth/middleware.js';
 import {
   Playlist,
+  openableSessionIds,
   publicPlaylist,
+  publicPlaylists,
   PLAYLIST_VISIBILITY,
   type PlaylistDoc,
 } from '../models/Playlist.js';
@@ -40,33 +42,21 @@ const PATCHABLE_FIELDS = [
 /**
  * Given a list of session ids the client wants to put on a playlist, return
  * the sanitized ObjectId list. Any id the owner isn't allowed to place (not
- * theirs AND not published+public) is dropped.
+ * theirs AND not published+public) is dropped. Entries already on the playlist
+ * stay: a session its creator has withdrawn may come back.
  */
 async function filterPlaceableSessions(
   ids: unknown,
   ownerId: string,
+  alreadyListed: readonly Types.ObjectId[] = [],
 ): Promise<Types.ObjectId[]> {
   if (!Array.isArray(ids)) return [];
   const objectIds = ids
-    .map((id) => (typeof id === 'string' && Types.ObjectId.isValid(id) ? new Types.ObjectId(id) : null))
+    .map((id) => (typeof id === 'string' && /^[0-9a-f]{24}$/i.test(id) ? new Types.ObjectId(id) : null))
     .filter((v): v is Types.ObjectId => v !== null);
 
-  if (objectIds.length === 0) return [];
-
-  // One query to fetch just enough info to permission-check each candidate.
-  const sessions = await Session.find(
-    { _id: { $in: objectIds } },
-    { owner: 1, status: 1, visibility: 1 },
-  );
-  const allowed = new Set(
-    sessions
-      .filter(
-        (s) =>
-          String(s.owner) === ownerId ||
-          (s.status === 'published' && s.visibility === 'public'),
-      )
-      .map((s) => s.id),
-  );
+  const allowed = await openableSessionIds(objectIds, ownerId);
+  for (const id of alreadyListed) allowed.add(String(id));
 
   // Preserve the caller's ordering while filtering out disallowed ids.
   return objectIds.filter((id) => allowed.has(id.toString()));
@@ -118,7 +108,7 @@ playlistsRouter.get('/', async (req, res, next) => {
     ]);
 
     res.json({
-      items: items.map(publicPlaylist),
+      items: await publicPlaylists(items, userId),
       page,
       limit,
       total,
@@ -146,7 +136,7 @@ playlistsRouter.get('/:id', async (req, res, next) => {
     const userId = currentUserId(req);
     if (!canRead(playlist, userId)) return res.status(403).json({ error: 'forbidden' });
 
-    const body: Record<string, unknown> = publicPlaylist(playlist);
+    const body: Record<string, unknown> = await publicPlaylist(playlist, userId);
 
     if (req.query.populate === '1' || req.query.populate === 'true') {
       const sessions = await Session.find({ _id: { $in: playlist.sessions } });
@@ -196,7 +186,7 @@ playlistsRouter.post('/', requireAuth, async (req, res, next) => {
     }
 
     const playlist = await Playlist.create(doc);
-    res.status(201).json(publicPlaylist(playlist));
+    res.status(201).json(await publicPlaylist(playlist, user.id));
   } catch (err) {
     next(err);
   }
@@ -223,8 +213,11 @@ playlistsRouter.patch('/:id', requireAuth, async (req, res, next) => {
       ) {
         return res.status(400).json({ error: 'invalid_visibility' });
       }
+      if (field === 'title' && (typeof body.title !== 'string' || !body.title.trim())) {
+        return res.status(400).json({ error: 'title_required' });
+      }
       if (field === 'sessions') {
-        playlist.sessions = await filterPlaceableSessions(body.sessions, userId!);
+        playlist.sessions = await filterPlaceableSessions(body.sessions, userId!, playlist.sessions);
         continue;
       }
       (playlist as unknown as Record<string, unknown>)[field] = body[field];
@@ -235,7 +228,7 @@ playlistsRouter.patch('/:id', requireAuth, async (req, res, next) => {
     }
 
     await playlist.save();
-    res.json(publicPlaylist(playlist));
+    res.json(await publicPlaylist(playlist, currentUserId(req)));
   } catch (err) {
     next(err);
   }
@@ -285,7 +278,7 @@ playlistsRouter.post('/:id/sessions', requireAuth, async (req, res, next) => {
         : playlist.sessions.length;
     playlist.sessions.splice(at, 0, allowed);
     await playlist.save();
-    res.json(publicPlaylist(playlist));
+    res.json(await publicPlaylist(playlist, currentUserId(req)));
   } catch (err) {
     next(err);
   }
@@ -303,7 +296,7 @@ playlistsRouter.delete('/:id/sessions/:sessionId', requireAuth, async (req, res,
     if (idx === -1) return res.status(404).json({ error: 'session_not_in_playlist' });
     playlist.sessions.splice(idx, 1);
     await playlist.save();
-    res.json(publicPlaylist(playlist));
+    res.json(await publicPlaylist(playlist, currentUserId(req)));
   } catch (err) {
     next(err);
   }

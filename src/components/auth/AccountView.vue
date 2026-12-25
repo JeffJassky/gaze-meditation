@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { onMounted, reactive, ref, computed } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import { auth } from '@/state/auth'
@@ -49,7 +50,7 @@ async function saveBio() {
 		auth.setUser(user)
 		bioMsg.value = { kind: 'ok', text: 'Bio updated.' }
 	} catch (e) {
-		bioMsg.value = { kind: 'err', text: (e as Error).message }
+		bioMsg.value = { kind: 'err', text: errorMessage(e) }
 	} finally {
 		bioBusy.value = false
 	}
@@ -101,7 +102,7 @@ async function onAvatarFileChange(e: Event) {
 		auth.setUser(user)
 		avatarMsg.value = { kind: 'ok', text: 'Avatar updated.' }
 	} catch (e) {
-		avatarMsg.value = { kind: 'err', text: (e as Error).message }
+		avatarMsg.value = { kind: 'err', text: errorMessage(e) }
 	} finally {
 		avatarUploading.value = false
 	}
@@ -115,7 +116,7 @@ async function removeAvatar() {
 		auth.setUser(user)
 		avatarMsg.value = { kind: 'ok', text: 'Avatar removed.' }
 	} catch (e) {
-		avatarMsg.value = { kind: 'err', text: (e as Error).message }
+		avatarMsg.value = { kind: 'err', text: errorMessage(e) }
 	} finally {
 		avatarUploading.value = false
 	}
@@ -134,7 +135,7 @@ async function saveUsername() {
 		auth.setUser(user)
 		usernameMsg.value = { kind: 'ok', text: 'Username updated.' }
 	} catch (e) {
-		usernameMsg.value = { kind: 'err', text: (e as Error).message }
+		usernameMsg.value = { kind: 'err', text: errorMessage(e) }
 	} finally {
 		usernameBusy.value = false
 	}
@@ -157,15 +158,19 @@ async function saveEmail() {
 		}
 		emailInput.value = ''
 	} catch (e) {
-		emailMsg.value = { kind: 'err', text: (e as Error).message }
+		emailMsg.value = { kind: 'err', text: errorMessage(e) }
 	} finally {
 		emailBusy.value = false
 	}
 }
 
 async function cancelPendingEmail() {
-	const user = await authApi.cancelEmailChange()
-	auth.setUser(user)
+	emailMsg.value = null
+	try {
+		auth.setUser(await authApi.cancelEmailChange())
+	} catch (e) {
+		emailMsg.value = { kind: 'err', text: errorMessage(e) }
+	}
 }
 
 // ---------- Password ----------
@@ -188,7 +193,7 @@ async function savePassword() {
 		pw.currentPassword = pw.newPassword = pw.confirm = ''
 		pwMsg.value = { kind: 'ok', text: 'Password updated.' }
 	} catch (e) {
-		pwMsg.value = { kind: 'err', text: (e as Error).message }
+		pwMsg.value = { kind: 'err', text: errorMessage(e) }
 	} finally {
 		pwBusy.value = false
 	}
@@ -205,7 +210,11 @@ const studioBusy = ref(false)
 const studioMsg = ref<{ kind: 'ok' | 'err'; text: string } | null>(null)
 
 async function loadSettings() {
-	settings.value = await authApi.getSettings()
+	try {
+		settings.value = await authApi.getSettings()
+	} catch (e) {
+		studioMsg.value = { kind: 'err', text: errorMessage(e) }
+	}
 }
 
 async function saveElevenlabsKey() {
@@ -224,7 +233,7 @@ async function saveElevenlabsKey() {
 			/* ignore */
 		}
 	} catch (e) {
-		studioMsg.value = { kind: 'err', text: (e as Error).message }
+		studioMsg.value = { kind: 'err', text: errorMessage(e) }
 	} finally {
 		studioBusy.value = false
 	}
@@ -245,7 +254,7 @@ async function clearElevenlabsKey() {
 			/* ignore */
 		}
 	} catch (e) {
-		studioMsg.value = { kind: 'err', text: (e as Error).message }
+		studioMsg.value = { kind: 'err', text: errorMessage(e) }
 	} finally {
 		studioBusy.value = false
 	}
@@ -262,7 +271,7 @@ async function testElevenlabsKey() {
 			text: `Connected — ${voices.length} voices available.`,
 		}
 	} catch (e) {
-		studioMsg.value = { kind: 'err', text: (e as Error).message }
+		studioMsg.value = { kind: 'err', text: errorMessage(e) }
 	} finally {
 		studioBusy.value = false
 	}

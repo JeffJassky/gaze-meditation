@@ -1,7 +1,19 @@
 import { Router } from 'express';
 import passport from 'passport';
-import { User, atAuthVersion, hashPassword, publicUser, replacePassword, type UserDoc } from '../models/User.js';
-import { sendMail } from '../services/mail.js';
+import {
+  EMAIL_PATTERN,
+  MIN_PASSWORD_LENGTH,
+  User,
+  USERNAME_PATTERN,
+  atAuthVersion,
+  hashPassword,
+  publicUser,
+  replacePassword,
+  takenError,
+  withCurrentStreak,
+  type UserDoc,
+} from '../models/User.js';
+import { trySendMail } from '../services/mail.js';
 import { config } from '../config.js';
 import { EMAIL_VERIFY_TTL_MS, RESET_TOKEN_TTL_MS, newToken, parseToken } from '../lib/tokens.js';
 
@@ -11,12 +23,21 @@ export const authRouter = Router();
 authRouter.post('/register', async (req, res, next) => {
   try {
     const { username, password, email } = req.body ?? {};
-    if (!username || !password) {
+    if (!username || !password || typeof username !== 'string' || typeof password !== 'string') {
       return res.status(400).json({ error: 'username_and_password_required' });
     }
 
-    const cleanUsername = String(username).trim();
-    const cleanEmail = email ? String(email).toLowerCase().trim() : null;
+    const cleanUsername = username.trim();
+    const cleanEmail = email ? String(email).toLowerCase().trim() : undefined;
+    if (!USERNAME_PATTERN.test(cleanUsername)) {
+      return res.status(400).json({ error: 'invalid_username' });
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({ error: 'password_too_short' });
+    }
+    if (cleanEmail && !EMAIL_PATTERN.test(cleanEmail)) {
+      return res.status(400).json({ error: 'invalid_email' });
+    }
 
     if (await User.findOne({ username: cleanUsername })) {
       return res.status(409).json({ error: 'username_taken' });
@@ -37,7 +58,8 @@ authRouter.post('/register', async (req, res, next) => {
       user.emailVerificationToken = token;
       user.emailVerificationExpiresAt = new Date(Date.now() + EMAIL_VERIFY_TTL_MS);
       await user.save();
-      await sendMail({
+      // The account exists by now, so a mail failure must not fail sign-up.
+      await trySendMail({
         to: cleanEmail,
         subject: `Verify your ${config.mail.appName} email`,
         template: 'transactional',
@@ -56,6 +78,8 @@ authRouter.post('/register', async (req, res, next) => {
       res.status(201).json(publicUser(user));
     });
   } catch (err) {
+    const taken = takenError(err);
+    if (taken) return res.status(409).json({ error: taken });
     next(err);
   }
 });
@@ -87,9 +111,13 @@ authRouter.post('/logout', (req, res, next) => {
 });
 
 /** GET /auth/me */
-authRouter.get('/me', (req, res) => {
-  if (!req.isAuthenticated()) return res.status(401).json({ error: 'unauthorized' });
-  res.json(publicUser(req.user as UserDoc));
+authRouter.get('/me', async (req, res, next) => {
+  try {
+    if (!req.isAuthenticated()) return res.status(401).json({ error: 'unauthorized' });
+    res.json(publicUser(await withCurrentStreak(req.user as UserDoc)));
+  } catch (err) {
+    next(err);
+  }
 });
 
 /**
@@ -193,7 +221,8 @@ authRouter.post('/password/forgot', async (req, res, next) => {
           )
         : null;
     if (user?.email && issued?.matchedCount) {
-      await sendMail({
+      // Reporting a failure would reveal that the account exists.
+      await trySendMail({
         to: user.email,
         subject: `Reset your ${config.mail.appName} password`,
         template: 'transactional',
@@ -217,6 +246,9 @@ authRouter.post('/password/reset', async (req, res, next) => {
     const { password } = req.body ?? {};
     if (!req.body?.token || !password || typeof password !== 'string') {
       return res.status(400).json({ error: 'token_and_password_required' });
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      return res.status(400).json({ error: 'password_too_short' });
     }
     const token = parseToken(req.body.token);
     if (!token) return res.status(400).json({ error: 'invalid_or_expired_token' });

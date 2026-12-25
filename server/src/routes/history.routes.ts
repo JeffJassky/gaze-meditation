@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { Types } from 'mongoose';
 import { requireAuth } from '../auth/middleware.js';
 import { SessionRun, publicSessionRun } from '../models/SessionRun.js';
-import { User, type UserDoc } from '../models/User.js';
+import { refreshStats, type UserDoc } from '../models/User.js';
 
 /**
  * /history — per-user session playthrough logs (a.k.a. SessionRuns).
@@ -57,7 +57,9 @@ historyRouter.get('/', async (req, res, next) => {
     if (programId) filter.programId = programId;
 
     const [items, total] = await Promise.all([
+      // Telemetry can run to megabytes per run; `GET /history/:id` has it.
       SessionRun.find(filter)
+        .select('-physiologicalData -metrics')
         .sort({ startTime: -1 })
         .skip((page - 1) * limit)
         .limit(limit),
@@ -112,13 +114,8 @@ historyRouter.post('/', async (req, res, next) => {
 
     const run = await SessionRun.create(doc);
 
-    // Recalculate user stats (on every create — start or completion).
-    const user = await User.findById(run.owner);
-    if (user) {
-      user.recalculateStats().catch((err: unknown) => {
-        console.error('[history] recalculateStats failed on POST:', err);
-      });
-    }
+    // Finished before responding: the player reloads the user's stats next.
+    await refreshStats(run.owner);
 
     res.status(201).json(publicSessionRun(run));
   } catch (err) {
@@ -147,13 +144,7 @@ historyRouter.patch('/:id', async (req, res, next) => {
     }
     await run.save();
 
-    // Recalculate stats on every update (scene progress, completion, etc.).
-    const user = await User.findById(run.owner);
-    if (user) {
-      user.recalculateStats().catch((err: unknown) => {
-        console.error('[history] recalculateStats failed on PATCH:', err);
-      });
-    }
+    await refreshStats(run.owner);
 
     res.json(publicSessionRun(run));
   } catch (err) {
@@ -172,6 +163,7 @@ historyRouter.delete('/:id', async (req, res, next) => {
     if (String(run.owner) !== currentUserId(req))
       return res.status(403).json({ error: 'forbidden' });
     await run.deleteOne();
+    await refreshStats(run.owner);
     res.json({ ok: true });
   } catch (err) {
     next(err);

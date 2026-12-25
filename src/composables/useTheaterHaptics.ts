@@ -49,6 +49,8 @@ export function useTheaterHaptics(
 	let client: ButtplugClient | null = null
 	let sessionHaptics: SessionHaptics | undefined
 	let sceneIntensityMultiplier = 1
+	/** Last level sent, so a fade starts from what the user feels now. */
+	let currentLevel = 0
 
 	// --- Helpers ---------------------------------------------------------------
 
@@ -90,8 +92,7 @@ export function useTheaterHaptics(
 	async function sendToDevices(pattern: HapticPattern, intensity: number) {
 		if (!client?.connected) return
 		const effectiveIntensity = Math.max(0, Math.min(1, intensity * sceneIntensityMultiplier * getMasterIntensity()))
-		if (effectiveIntensity <= 0) return
-
+		currentLevel = effectiveIntensity
 		const features = pattern.features ?? ['vibrate']
 
 		for (const device of getDevices()) {
@@ -116,6 +117,7 @@ export function useTheaterHaptics(
 
 	/** Stop output on all connected devices. */
 	async function stopDevices() {
+		currentLevel = 0
 		for (const device of getDevices()) {
 			try { await device.stop() } catch { /* ignore */ }
 		}
@@ -360,20 +362,20 @@ export function useTheaterHaptics(
 	}
 
 	function fadeOutAll(fadeDurationSec: number = 3) {
-		for (const [, stop] of activePatternStops.value) stop()
-		activePatternStops.value.clear()
+		const from = currentLevel
+		stopAllPatterns()
 
-		if (!isAvailable.value) return
+		if (!isAvailable.value || from <= 0) return
 		const startTime = performance.now()
 		const fadeDurationMs = fadeDurationSec * 1000
 		const fade = () => {
 			const elapsed = performance.now() - startTime
 			const t = Math.min(1, elapsed / fadeDurationMs)
-			const intensity = 1 - t
+			const intensity = from * (1 - t)
 			for (const device of getDevices()) {
 				try {
 					if ((device.vibrateAttributes?.length ?? 0) > 0) {
-						device.vibrate(intensity * getMasterIntensity() * sceneIntensityMultiplier)
+						device.vibrate(intensity)
 					}
 				} catch { /* ignore */ }
 			}

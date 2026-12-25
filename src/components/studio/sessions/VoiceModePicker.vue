@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { computed, inject, ref } from 'vue'
 import { uploadFile, type UploadProgress } from '@/api/uploads'
 import { assetsApi } from '@/api/assets'
@@ -87,7 +88,7 @@ async function startUpload(file: File) {
 		session.value.voiceStructure = 'session'
 		emit('configured')
 	} catch (e) {
-		uploadError.value = (e as Error).message
+		uploadError.value = errorMessage(e)
 		step.value = 'error'
 	}
 }

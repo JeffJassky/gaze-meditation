@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { computed, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import StudioEditorToolbar from './StudioEditorToolbar.vue'
@@ -136,7 +137,7 @@ async function loadVoices() {
 	try {
 		voices.value = await listElevenLabsVoices()
 	} catch (e) {
-		voicesError.value = (e as Error).message
+		voicesError.value = errorMessage(e)
 	} finally {
 		voicesLoading.value = false
 	}
@@ -203,17 +204,19 @@ function pushEdits(s: Session): Promise<Session> {
 		coverAssetId: s.coverAssetId,
 		audio: s.audio,
 		elevenlabsVoiceId: s.elevenlabsVoiceId,
-		voiceOrigin: s.voiceOrigin,
-		voiceStructure: s.voiceStructure,
+		haptics: s.haptics,
+		// JSON drops undefined, and the server would keep what was cleared.
+		voiceOrigin: s.voiceOrigin ?? null,
+		voiceStructure: s.voiceStructure ?? null,
 		assets: s.assets,
 		scenes: s.scenes,
 		settings: s.settings,
-		masterAudio: s.masterAudio,
-	})
+		masterAudio: s.masterAudio ?? null,
+	} as Partial<Session>)
 }
 
 async function save() {
-	if (!session.value || publishing.value) return
+	if (!session.value || saving.value || publishing.value) return
 	if (
 		session.value.status === 'published' &&
 		session.value.visibility === 'public' &&
@@ -224,19 +227,14 @@ async function save() {
 	saving.value = true
 	error.value = null
 	try {
-		const updated = await pushEdits(session.value)
-		session.value = updated
-		savedVisibility.value = updated.visibility
-		markClean()
-		// Reset history baseline so undo can't cross the save boundary —
-		// crossing it would silently re-dirty the doc against the server.
-		history.reset()
+		const sent = JSON.stringify(session.value)
+		adopt(await pushEdits(session.value), sent)
 		justSaved.value = true
 		setTimeout(() => {
 			justSaved.value = false
 		}, 1500)
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	} finally {
 		saving.value = false
 	}
@@ -257,6 +255,7 @@ function adopt(server: Session, sent: string): { edited: boolean } {
 	} else {
 		session.value = server
 		markClean()
+		// Undo can't cross a save: that would silently un-save the document.
 		history.reset()
 	}
 	return { edited }
@@ -265,6 +264,10 @@ function adopt(server: Session, sent: string): { edited: boolean } {
 /** Save what's on screen, then publish exactly that revision. */
 async function publish() {
 	if (!session.value || saving.value || publishing.value) return
+	if (session.value.scenes.length === 0) {
+		error.value = 'Not published. Add at least one scene first: a published session needs something to play.'
+		return
+	}
 	const audience =
 		session.value.visibility === 'public'
 			? 'Publish this session as PUBLIC? Anyone can find and play it.'
@@ -286,11 +289,10 @@ async function publish() {
 		const sent = JSON.stringify(session.value)
 		adopt(await sessionsApi.publish(saved), sent)
 	} catch (e) {
-		const message = (e as Error).message
 		error.value =
-			message === 'stale_revision'
+			e instanceof Error && e.message === 'stale_revision'
 				? 'Not published: this session was changed somewhere else. Reload to see the latest version.'
-				: `Not published: ${message}. Your changes are still here.`
+				: `Not published. ${errorMessage(e)} Your changes are still here.`
 	} finally {
 		publishing.value = false
 	}
@@ -306,27 +308,14 @@ async function unpublish() {
 		// An empty `sent` never matches, so local edits are always kept.
 		adopt(server, '')
 	} catch (e) {
-		error.value = `Still published: ${(e as Error).message}`
+		error.value = `Still published. ${errorMessage(e)}`
 	} finally {
 		publishing.value = false
 	}
 }
 
 function duplicateSelected() {
-	if (!session.value) return
-	const i = selection.selectedIndex.value
-	const src = session.value.scenes[i]
-	if (!src) return
-	const copy: SceneBlock = {
-		id: crypto.randomUUID(),
-		type: src.type,
-		label: src.label,
-		config: JSON.parse(JSON.stringify(src.config)),
-	}
-	const next = session.value.scenes.slice()
-	next.splice(i + 1, 0, copy)
-	session.value.scenes = next
-	selection.select(copy.id)
+	duplicateAt(selection.selectedIndex.value)
 }
 
 function deleteSelected() {
@@ -341,10 +330,8 @@ function duplicateAt(i: number) {
 	const src = session.value.scenes[i]
 	if (!src) return
 	const copy: SceneBlock = {
+		...JSON.parse(JSON.stringify(src)),
 		id: crypto.randomUUID(),
-		type: src.type,
-		label: src.label,
-		config: JSON.parse(JSON.stringify(src.config)),
 	}
 	const next = session.value.scenes.slice()
 	next.splice(i + 1, 0, copy)
@@ -354,6 +341,8 @@ function duplicateAt(i: number) {
 
 const softDelete = useSoftDelete((scene, index) => {
 	if (!session.value) return
+	// Cmd+Z may have brought it back already.
+	if (session.value.scenes.some((s) => s.id === scene.id)) return
 	const next = session.value.scenes.slice()
 	// Clamp the original index in case the array shrank further while the
 	// toast was open (other deletes, undo/redo, etc.).

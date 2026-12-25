@@ -17,7 +17,9 @@ const userSchema = new Schema(
     },
     email: {
       type: String,
-      default: null,
+      // Left unset, not null: the sparse unique index counts null as a value,
+      // so only one account without an email could exist.
+      default: undefined,
       lowercase: true,
       trim: true,
       index: { unique: true, sparse: true },
@@ -109,6 +111,36 @@ export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, 12);
 }
 
+export const MIN_PASSWORD_LENGTH = 8;
+export const USERNAME_PATTERN = /^[a-zA-Z0-9_.-]{2,32}$/;
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** The API error for a write that lost a race for a unique field, if it did. */
+export function takenError(err: unknown): string | null {
+  const e = err as { code?: number; keyPattern?: Record<string, unknown> } | null;
+  if (e?.code !== 11000) return null;
+  return e.keyPattern && 'email' in e.keyPattern ? 'email_taken' : 'username_taken';
+}
+
+/**
+ * Recalculate a user's stats after their history changes. The history write has
+ * already succeeded, so a failure here is logged and not reported.
+ */
+export async function refreshStats(userId: unknown): Promise<void> {
+  try {
+    const user = await User.findById(userId);
+    await user?.recalculateStats();
+  } catch (err) {
+    console.error('[stats] recalculation failed:', err);
+  }
+}
+
+/** The stored streak goes stale once a day passes without a session. */
+export async function withCurrentStreak(user: UserDoc): Promise<UserDoc> {
+  if (user.currentStreak) user.currentStreak = await computeStreak(user.id);
+  return user;
+}
+
 /**
  * Filter matching a user only while their credentials are unchanged since
  * `user` was loaded. Accounts created before `authVersion` existed lack it.
@@ -176,7 +208,7 @@ export function publicUser(user: UserDoc) {
   return {
     id: user.id,
     username: user.username,
-    email: user.email,
+    email: user.email ?? null,
     emailVerifiedAt: user.emailVerifiedAt,
     pendingEmail: user.pendingEmail,
     settings: redactSettings(user.settings as Record<string, unknown> | null),

@@ -66,7 +66,8 @@ const sceneSchema = new Schema(
     // Present when voiceStructure === 'session' and the user has aligned scenes.
     region: { type: Schema.Types.Mixed, default: undefined },
   },
-  { _id: false },
+  // Keep empty objects: the player and editor read `config` on every scene.
+  { _id: false, minimize: false },
 );
 
 // --- Session --------------------------------------------------------
@@ -126,7 +127,7 @@ const sessionSchema = new Schema(
     // flags, experiment configs) without touching the schema.
     settings: { type: Schema.Types.Mixed, default: {} },
   },
-  { timestamps: true },
+  { timestamps: true, minimize: false },
 );
 
 // Per-owner slug uniqueness. Two owners can reuse the same slug.
@@ -203,6 +204,7 @@ export function publicSession(s: SessionDoc, viewerId: string | null) {
     theme: s.theme,
     coverAssetId: s.coverAssetId,
     audio: s.audio,
+    haptics: s.haptics,
     elevenlabsVoiceId: s.elevenlabsVoiceId,
     voiceOrigin: s.voiceOrigin,
     voiceStructure: s.voiceStructure,

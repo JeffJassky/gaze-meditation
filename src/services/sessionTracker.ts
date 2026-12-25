@@ -46,6 +46,7 @@ class SessionTracker {
 	})
 
 	public startSession() {
+		this.release()
 		this.startTime = Date.now()
 		this.isTracking = true
 		this.snapshots = []
@@ -67,13 +68,13 @@ class SessionTracker {
 		eyesRegion.addEventListener('blink', this.blinkHandler)
 
 		// Start Sampling Loop (2Hz - every 500ms)
-		if (this.intervalId) clearInterval(this.intervalId)
 		this.intervalId = window.setInterval(() => {
 			this.sample()
 		}, TRACKER_SAMPLE_INTERVAL_MS)
 	}
 
-	public stopSession(): { snapshots: PhysiologicalSnapshot[], summary?: any } {
+	/** Stop sampling. Safe to call at any time. */
+	public release() {
 		this.isTracking = false
 		if (this.intervalId) {
 			clearInterval(this.intervalId)
@@ -84,6 +85,10 @@ class SessionTracker {
 			eyesRegion.removeEventListener('blink', this.blinkHandler)
 			this.blinkHandler = null
 		}
+	}
+
+	public stopSession(): { snapshots: PhysiologicalSnapshot[], summary?: any } {
+		this.release()
 
 		const summary = this.calculateBiometricSummary()
 

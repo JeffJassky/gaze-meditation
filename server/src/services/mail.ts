@@ -32,7 +32,19 @@ export interface SendMailInput {
   };
 }
 
-export async function sendMail(input: SendMailInput): Promise<void> {
+/** Send mail the request doesn't depend on. Returns whether it went out. */
+export async function trySendMail(input: SendMailInput): Promise<boolean> {
+  try {
+    return await sendMail(input);
+  } catch (err) {
+    // The error can quote the message, which holds a live link.
+    console.error('[gaze] mail not sent:', (err as Error).message);
+    return false;
+  }
+}
+
+/** Resolves false when mail is not set up on this server. */
+async function sendMail(input: SendMailInput): Promise<boolean> {
   const src = loadTemplate(input.template);
   const html = Mustache.render(src, {
     subject: input.subject,
@@ -50,14 +62,14 @@ export async function sendMail(input: SendMailInput): Promise<void> {
     // The text holds live sign-in links, which must not end up in hosted logs.
     if (config.env === 'production') {
       console.error('[gaze] mail not sent: SENDGRID_API_KEY is not set');
-      return;
+      return false;
     }
     console.log('[gaze] mail (dev, no SENDGRID_API_KEY)', {
       to: input.to,
       subject: input.subject,
       text,
     });
-    return;
+    return true;
   }
 
   await sgMail.send({
@@ -67,4 +79,5 @@ export async function sendMail(input: SendMailInput): Promise<void> {
     text,
     html,
   });
+  return true;
 }

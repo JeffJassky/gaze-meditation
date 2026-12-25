@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { errorMessage } from '@/utils/errorMessage'
+import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { profilesApi, type PublicProfile } from '@/api/profiles'
 import { API_BASE } from '@/api/client'
@@ -30,15 +31,23 @@ function formatMinutes(m: number): string {
 	return rem > 0 ? `${h}h ${rem}m` : `${h}h`
 }
 
-onMounted(async () => {
-	try {
-		profile.value = await profilesApi.getProfile(username.value)
-	} catch (e) {
-		error.value = (e as Error).message
-	} finally {
-		loading.value = false
-	}
-})
+watch(
+	username,
+	async (name) => {
+		if (!route.params.username) return // leaving the page
+		loading.value = true
+		error.value = ''
+		try {
+			const found = await profilesApi.getProfile(name)
+			if (name === username.value) profile.value = found
+		} catch (e) {
+			if (name === username.value) error.value = errorMessage(e)
+		} finally {
+			if (name === username.value) loading.value = false
+		}
+	},
+	{ immediate: true },
+)
 </script>
 
 <template>

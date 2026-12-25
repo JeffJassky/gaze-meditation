@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { ref, computed } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { authApi } from '@/api/auth'
@@ -30,7 +31,7 @@ async function submit() {
 		done.value = true
 		setTimeout(() => router.push('/login'), 1500)
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	} finally {
 		submitting.value = false
 	}

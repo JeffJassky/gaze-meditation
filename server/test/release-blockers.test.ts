@@ -37,6 +37,7 @@ function putFile(userId: string, name: string, type = 'image/png') {
   app.objects.set(key, { type, body: Buffer.from(name) });
   return key;
 }
+const scene = { id: 'one', type: 'scene', config: {} };
 const publish = (c: any, s: any) =>
   c.post(`/sessions/${s.id}/publish`, { updatedAt: s.updatedAt, visibility: s.visibility });
 
@@ -60,7 +61,7 @@ test('01: many people and devices stay signed in independently', async () => {
   const [a] = people;
   const second = app.client();
   assert.equal((await second.post('/auth/login', { username: a!.username, password: 'password-1' })).status, 200);
-  const authored = await a!.c.post('/sessions', { title: 'Mine' });
+  const authored = await a!.c.post('/sessions', { scenes: [scene], title: 'Mine' });
   await a!.c.post('/auth/logout');
   assert.equal((await a!.c.get('/auth/me')).status, 401);
   assert.equal((await second.get('/auth/me')).status, 200);
@@ -70,7 +71,7 @@ test('01: many people and devices stay signed in independently', async () => {
 
 test('03: publish releases only the named revision and audience', async () => {
   const { c } = await signUp();
-  const draft = (await c.post('/sessions', { title: 'Draft', visibility: 'public' })).data;
+  const draft = (await c.post('/sessions', { scenes: [scene], title: 'Draft', visibility: 'public' })).data;
   assert.equal((await c.post(`/sessions/${draft.id}/publish`)).status, 400);
   assert.equal((await publish(c, { ...draft, visibility: 'private' })).status, 409);
 
@@ -90,7 +91,7 @@ test('04: same titles never open the wrong session', async () => {
   const b = await signUp();
   const guest = app.client();
   const make = async (u: typeof a) =>
-    (await u.c.post('/sessions', { title: 'Hello-world1', visibility: 'public' })).data; // 12-char slug
+    (await u.c.post('/sessions', { scenes: [scene], title: 'Hello-world1', visibility: 'public' })).data; // 12-char slug
   const sa = await make(a);
   const sb = await make(b);
   assert.equal(sa.slug, sb.slug);
@@ -109,7 +110,7 @@ test('04: same titles never open the wrong session', async () => {
   await app.Session.deleteOne({ _id: sa.id });
   assert.equal((await guest.get(`/sessions/${sa.slug}`)).data.id, sb.id);
 
-  const hex = (await a.c.post('/sessions', { title: 'abcdefabcdefabcdefabcdef' })).data;
+  const hex = (await a.c.post('/sessions', { scenes: [scene], title: 'abcdefabcdefabcdefabcdef' })).data;
   assert.equal((await a.c.get(`/sessions/${hex.slug}`)).data.id, hex.id);
 });
 
@@ -125,6 +126,7 @@ test('05: files follow the session that uses them', async () => {
 
   const s = (
     await a.c.post('/sessions', {
+      scenes: [scene],
       title: 'Files',
       visibility: 'public',
       audio: { musicTrack: music },
@@ -150,7 +152,7 @@ test('05: files follow the session that uses them', async () => {
 
   // Naming someone else's file in your own public session does not expose it.
   const thief = (
-    await b.c.post('/sessions', { title: 'x', visibility: 'public', audio: { musicTrack: discarded } })
+    await b.c.post('/sessions', { scenes: [scene], title: 'x', visibility: 'public', audio: { musicTrack: discarded } })
   ).data;
   await publish(b.c, thief);
   assert.equal(await file(guest, discarded), 404);
@@ -169,7 +171,7 @@ test('05: files stored before per-user paths follow their owner', async () => {
   app.objects.set(key, { type: 'audio/mpeg', body: Buffer.from('line') });
   const read = (c: any) => c.get(`/assets/file/${key}`).then((r: any) => r.status);
   const useIn = async (who: typeof a, title: string) => {
-    const s = (await who.c.post('/sessions', { title, visibility: 'public', audio: { musicTrack: key }, assets: [{ kind: 'music', key }] })).data;
+    const s = (await who.c.post('/sessions', { scenes: [scene], title, visibility: 'public', audio: { musicTrack: key }, assets: [{ kind: 'music', key }] })).data;
     assert.equal((await publish(who.c, s)).status, 200);
     return s;
   };
@@ -208,6 +210,7 @@ test('10: visitors can play the saved narration of public sessions only', async 
 
   const s = (
     await a.c.post('/sessions', {
+      scenes: [scene],
       title: 'Narrated',
       visibility: 'public',
       scenes: [{ id: '1', type: 'scene', config: { voice: ['Breathe in.', 'And out.'] } }],
@@ -231,6 +234,7 @@ test('10: visitors can play the saved narration of public sessions only', async 
   // Speaking the same words doesn't open up someone else's recording.
   const copy = (
     await b.c.post('/sessions', {
+      scenes: [scene],
       title: 'Copy',
       visibility: 'public',
       scenes: [{ id: '1', type: 'scene', config: { voice: 'A line that was cut.' } }],

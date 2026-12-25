@@ -61,10 +61,14 @@ export function createApp(): Express {
 
   // Error handler
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('[gaze] error', err);
+    // Mongoose rejects malformed input with these; the caller can fix them.
+    const { name, message } = (err ?? {}) as { name?: string; message?: string };
+    if (name === 'ValidationError' || name === 'CastError') {
+      return res.status(400).json({ error: 'invalid_input', detail: message });
+    }
     const status = (err as { status?: number })?.status ?? 500;
-    const message = (err as { message?: string })?.message ?? 'internal_error';
-    res.status(status).json({ error: message });
+    if (status >= 500) console.error('[gaze] error', err);
+    res.status(status).json({ error: status < 500 && message ? message : 'internal_error' });
   });
 
   return app;

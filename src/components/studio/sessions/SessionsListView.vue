@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Dropdown as VDropdown } from 'floating-vue'
@@ -25,24 +26,27 @@ const error = ref<string | null>(null)
 
 // --- Fetch -------------------------------------------------------------------
 
+/** Only the newest search may fill the list; answers can arrive out of order. */
+let latest = 0
+
 async function load() {
+	const request = ++latest
 	loading.value = true
 	error.value = null
 	try {
 		// Server supports `q`, `audience`, `status`. We fetch the user's own
 		// sessions (mine=1) and filter visibility client-side since it's cheap.
-		const res = await sessionsApi.list({
+		const found = await sessionsApi.listAll({
 			mine: true,
 			q: search.value.trim() || undefined,
 			audience: audienceFilter.value || undefined,
 			status: statusFilter.value || undefined,
-			limit: 100,
 		})
-		items.value = res.items
+		if (request === latest) items.value = found
 	} catch (e) {
-		error.value = (e as Error).message
+		if (request === latest) error.value = errorMessage(e)
 	} finally {
-		loading.value = false
+		if (request === latest) loading.value = false
 	}
 }
 
@@ -99,23 +103,35 @@ async function createNew() {
 		const doc = await sessionsApi.create({ title: 'Untitled session' })
 		router.push(studioSessionPath(doc))
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	}
 }
 
 async function duplicate(s: Session) {
-	const copy = await sessionsApi.create({
-		title: `${s.title} (copy)`,
-		description: s.description,
-		audience: s.audience,
-		tags: s.tags,
-		theme: s.theme,
-		audio: s.audio,
-		scenes: s.scenes,
-		assets: s.assets,
-		isAdult: s.isAdult,
-	})
-	router.push(studioSessionPath(copy))
+	error.value = null
+	try {
+		const copy = await sessionsApi.create({
+			title: `${s.title} (copy)`,
+			description: s.description,
+			audience: s.audience,
+			tags: s.tags,
+			theme: s.theme,
+			coverAssetId: s.coverAssetId,
+			audio: s.audio,
+			haptics: s.haptics,
+			elevenlabsVoiceId: s.elevenlabsVoiceId,
+			voiceOrigin: s.voiceOrigin,
+			voiceStructure: s.voiceStructure,
+			masterAudio: s.masterAudio,
+			scenes: s.scenes,
+			assets: s.assets,
+			settings: s.settings,
+			isAdult: s.isAdult,
+		})
+		router.push(studioSessionPath(copy))
+	} catch (e) {
+		error.value = errorMessage(e)
+	}
 }
 
 function confirmDelete(s: Session) {
@@ -126,8 +142,13 @@ async function remove() {
 	const s = confirmingDelete.value
 	if (!s) return
 	confirmingDelete.value = null
-	await sessionsApi.delete(s.id)
-	items.value = items.value.filter((x) => x.id !== s.id)
+	error.value = null
+	try {
+		await sessionsApi.delete(s.id)
+		items.value = items.value.filter((x) => x.id !== s.id)
+	} catch (e) {
+		error.value = errorMessage(e)
+	}
 }
 
 function formatDate(iso: string): string {

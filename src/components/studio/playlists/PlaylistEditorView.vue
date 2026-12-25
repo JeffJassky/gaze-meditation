@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { onMounted, ref } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
 import StudioShell from '@/components/ui/StudioShell.vue'
@@ -25,33 +26,40 @@ const pickerOpen = ref(false)
 
 async function load() {
 	loading.value = true
+	error.value = null
 	try {
 		const p = await playlistsApi.get(String(route.params.id), true)
 		playlist.value = p
 		sessionsById.value = new Map((p.sessionDocs ?? []).map((s) => [s.id, s]))
 		markClean()
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	} finally {
 		loading.value = false
 	}
 }
 
 async function save() {
-	if (!playlist.value) return
+	if (!playlist.value || saving.value) return
 	saving.value = true
+	error.value = null
 	try {
 		const p = playlist.value
+		const sent = JSON.stringify(p)
 		const updated = await playlistsApi.update(p.id, {
 			title: p.title,
 			description: p.description,
 			visibility: p.visibility,
 			sessions: p.sessions,
 		})
-		playlist.value = { ...updated, sessionDocs: p.sessionDocs }
-		markClean()
+		const saved = { ...updated, sessionDocs: p.sessionDocs }
+		// Keep anything typed while saving; it stays marked as unsaved.
+		if (JSON.stringify(playlist.value) === sent) {
+			playlist.value = saved
+			markClean()
+		} else markClean(saved)
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	} finally {
 		saving.value = false
 	}

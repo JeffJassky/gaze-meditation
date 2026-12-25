@@ -4,6 +4,8 @@ export class Microphone extends Device {
 	private recognition: SpeechRecognition | null = null
 	private _isStopping = false
 	public isListening = false
+	/** Resolves a pending start(), or rejects it with the given error. */
+	private settle?: (error?: Error) => void
 
 	constructor() {
 		super('microphone', 'Microphone')
@@ -44,6 +46,7 @@ export class Microphone extends Device {
 
 				this.recognition.onstart = () => {
 					this.isListening = true
+					this.settle?.()
 					this.dispatchEvent(new Event('start'))
 				}
 
@@ -61,6 +64,15 @@ export class Microphone extends Device {
 				}
 
 				this.recognition.onerror = (event: any) => {
+					const fatal: Record<string, string> = {
+						'not-allowed': 'NotAllowedError',
+						'service-not-allowed': 'NotAllowedError',
+						'audio-capture': 'NotFoundError',
+					}
+					if (fatal[event.error]) {
+						this._isStopping = true // restarting would fail forever
+						this.settle?.(new DOMException(event.error, fatal[event.error]))
+					}
 					const evt = new CustomEvent('error', { detail: event.error })
 					this.dispatchEvent(evt)
 				}
@@ -88,15 +100,24 @@ export class Microphone extends Device {
 			}
 		}
 
+		// The browser only says whether the microphone was allowed after starting.
+		const started = new Promise<void>((resolve, reject) => {
+			this.settle = error => {
+				this.settle = undefined
+				error ? reject(error) : resolve()
+			}
+		})
 		try {
 			this.recognition?.start()
 		} catch (e) {
-			// already started
+			// Still running, or still winding down and restarted by `onend`.
 		}
+		await started
 	}
 
 	async stop(): Promise<void> {
 		this._isStopping = true
+		this.settle?.()
 		if (this.recognition) {
 			this.recognition.stop()
 		}

@@ -62,12 +62,13 @@ const THRESHOLDS: number[] = [
 ]
 
 /**
- * Extrapolate threshold for levels beyond the table.
- * Uses the same base curve: floor(18 * n^1.62 + 2*n).
+ * Beyond the table, carry on from its last entry with a power curve whose step
+ * size matches the last few levels, so thresholds always keep rising.
  */
 function thresholdAt(level: number): number {
   if (level < THRESHOLDS.length) return THRESHOLDS[level]!
-  return Math.floor(18 * Math.pow(level, 1.62) + 2 * level)
+  const last = THRESHOLDS.length - 1
+  return Math.floor(THRESHOLDS[last]! * Math.pow(level / last, 4.1))
 }
 
 /**

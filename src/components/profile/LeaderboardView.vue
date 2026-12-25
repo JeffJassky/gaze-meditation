@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { ref, onMounted, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { profilesApi, type LeaderboardEntry } from '@/api/profiles'
@@ -27,7 +28,7 @@ async function load() {
 		total.value = res.total
 		hasMore.value = res.hasMore
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	} finally {
 		loading.value = false
 	}

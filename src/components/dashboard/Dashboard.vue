@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { ref, onMounted, watch, computed } from 'vue'
 import type { User, SessionLog } from '@/types'
-import { getUsers, getSessions, seedDatabase, saveUser } from '@/services/storageService'
+import { getUsers, getSessions, deleteSession, seedDatabase, saveUser } from '@/services/storageService'
 import { historyApi, type SessionRun } from '@/api/history'
-import { sessionsApi, type Session } from '@/api/sessions'
+import { sessionsApi, TRAINING_SLUG, type Session } from '@/api/sessions'
 import { audioSession } from '@/audio'
 import { useRouter } from 'vue-router'
 import { theaterParam } from '@/utils/sessionLink'
@@ -27,10 +28,9 @@ async function loadAvailableSessions() {
 	sessionsLoading.value = true
 	sessionsError.value = null
 	try {
-		const res = await sessionsApi.list({ status: 'published', limit: 200 })
-		availableSessions.value = res.items
+		availableSessions.value = await sessionsApi.listAll({ status: 'published' })
 	} catch (err) {
-		sessionsError.value = (err as Error).message
+		sessionsError.value = errorMessage(err)
 		console.warn('[Dashboard] failed to load sessions', err)
 	} finally {
 		sessionsLoading.value = false
@@ -38,14 +38,13 @@ async function loadAvailableSessions() {
 }
 
 /**
- * The imported tutorial session, identified by slug. Used by the
- * "Start Introduction" CTA. Null until the sessions list resolves.
+ * The imported tutorial session, used by the "Start Introduction" CTA. Slugs
+ * come from titles and aren't unique, so it is the first one ever made: nobody
+ * can take its place by giving their own session the same title. Null until the sessions list resolves.
  */
 const tutorialSession = computed<Session | null>(() => {
-	return (
-		availableSessions.value.find((s) => s.slug === 'initial-training-short') ??
-		null
-	)
+	const named = availableSessions.value.filter((s) => s.slug === TRAINING_SLUG)
+	return named.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))[0] ?? null
 })
 
 /**
@@ -55,7 +54,7 @@ const tutorialSession = computed<Session | null>(() => {
  */
 const fullSessions = computed<Session[]>(() => {
 	return availableSessions.value
-		.filter((s) => s.slug !== 'initial-training-short')
+		.filter((s) => s.id !== tutorialSession.value?.id)
 		.slice()
 		.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
 })
@@ -87,7 +86,7 @@ const getSessionTitle = (programId: string) => {
 const getSessionCompleteness = (s: SessionLog) => {
 	const prog = availableSessions.value.find((p) => p.id === s.programId)
 	const total = prog?.scenes.length || s.metrics.length || 1
-	const done = s.metrics.length
+	const done = new Set(s.metrics.filter((m) => m.success).map((m) => m.sceneId)).size
 	return Math.min(100, Math.round((done / total) * 100))
 }
 
@@ -104,10 +103,9 @@ async function loadHistory() {
 	historyLoading.value = true
 	historyError.value = null
 	try {
-		const res = await historyApi.list({ limit: 100 })
-		remoteRuns.value = res.items
+		remoteRuns.value = await historyApi.listAll()
 	} catch (err) {
-		historyError.value = (err as Error).message
+		historyError.value = errorMessage(err)
 		console.warn('[Dashboard] failed to load history', err)
 	} finally {
 		historyLoading.value = false
@@ -115,25 +113,23 @@ async function loadHistory() {
 }
 
 const historyRows = computed<HistoryRow[]>(() => {
-	if (auth.state.user && remoteRuns.value.length > 0) {
-		return remoteRuns.value
-			.map((r) => ({
-				id: r.id,
-				programId: r.programId,
-				title: r.programTitle || getSessionTitle(r.programId),
-				startTime: r.startTime,
-				endTime: r.endTime,
-				totalScore: r.totalScore,
-				completeness: r.completeness,
-				durationMs: r.durationMs,
-				raw: r,
-				isRemote: true,
-			}))
-			.sort((a, b) => (a.startTime < b.startTime ? 1 : -1))
-	}
-	// Local fallback
-	return sessions.value
+	const remote = remoteRuns.value.map((r) => ({
+		id: r.id,
+		programId: r.programId,
+		title: r.programTitle || getSessionTitle(r.programId),
+		startTime: r.startTime,
+		endTime: r.endTime,
+		totalScore: r.totalScore,
+		completeness: r.completeness,
+		durationMs: r.durationMs,
+		raw: r as SessionRun | SessionLog,
+		isRemote: true,
+	}))
+	// Kept in this browser: a visitor's runs, and any the account couldn't take.
+	const onServer = new Set(remote.map((r) => r.startTime))
+	const local = sessions.value
 		.filter((s) => s.subjectId === (auth.state.user?.id || selectedUser.value))
+		.filter((s) => !onServer.has(s.startTime))
 		.map((s) => {
 			const dur = s.endTime
 				? new Date(s.endTime).getTime() - new Date(s.startTime).getTime()
@@ -151,8 +147,22 @@ const historyRows = computed<HistoryRow[]>(() => {
 				isRemote: false,
 			}
 		})
-		.sort((a, b) => (a.startTime < b.startTime ? 1 : -1))
+	return [...remote, ...local].sort((a, b) => (a.startTime < b.startTime ? 1 : -1))
 })
+
+async function deleteRun(row: HistoryRow) {
+	if (!window.confirm(`Delete "${row.title}" from your history? This can't be undone.`)) return
+	historyError.value = null
+	try {
+		if (row.isRemote) await historyApi.delete(row.id)
+		remoteRuns.value = remoteRuns.value.filter((r) => r.id !== row.id)
+		deleteSession(auth.state.user?.id || selectedUser.value, row.startTime)
+		sessions.value = getSessions().reverse()
+		if (row.isRemote) auth.refreshUser()
+	} catch (err) {
+		historyError.value = errorMessage(err)
+	}
+}
 
 // Watch for prop changes to update activeTab when navigating
 watch(() => props.initialTab, (newTab) => {
@@ -234,7 +244,7 @@ const handleStartTutorial = () => {
 		handleStartSession(tutorial)
 	} else {
 		console.warn(
-			'[Dashboard] Tutorial session not found. Expected a session with slug "initial-training-short".',
+			'[Dashboard] Tutorial session not found.',
 		)
 	}
 }
@@ -296,6 +306,7 @@ watch(() => activeTab.value, (tab) => {
 				:rows="historyRows"
 				:loading="historyLoading"
 				:error="historyError"
+				@delete="deleteRun"
 			/>
 		</div>
 

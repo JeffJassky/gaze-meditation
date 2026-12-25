@@ -16,6 +16,15 @@ export interface ListPlaylistsParams {
 export const playlistsApi = {
 	list: (params: ListPlaylistsParams = {}) =>
 		apiRequest<PlaylistListResult>(`/playlists${qs(params as Record<string, unknown>)}`),
+	/** Every matching playlist: the server returns at most 100 at a time. */
+	listAll: async (params: Omit<ListPlaylistsParams, 'limit' | 'page'> = {}) => {
+		const all = new Map<string, PlaylistDoc>()
+		for (let page = 1; ; page++) {
+			const res = await playlistsApi.list({ ...params, limit: 100, page })
+			for (const p of res.items) all.set(p.id, p)
+			if (!res.hasMore) return [...all.values()]
+		}
+	},
 	get: (id: string, populate = false) =>
 		apiRequest<PlaylistDoc>(`/playlists/${id}${populate ? '?populate=1' : ''}`),
 	create: (body: Partial<PlaylistDoc>) =>

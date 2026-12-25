@@ -8,7 +8,6 @@ export class Camera extends Device {
 	private detector: faceLandmarksDetection.FaceLandmarksDetector | null = null
 	private rafId: number | null = null
 	private regions: CameraRegion[] = []
-	private _isStopping = false
 
 	// Raw data for regions to access if needed (though they get it in update)
 	public videoWidth = 640
@@ -54,22 +53,25 @@ export class Camera extends Device {
 	}
 
 	async start(): Promise<void> {
-		this._isStopping = false
 		if (this.video) return // Already running
 
 		// 1. Setup Video
-		this.video = document.createElement('video')
-		this.video.style.opacity = '0'
-		this.video.style.pointerEvents = 'none'
-		this.video.style.position = 'fixed'
-		this.video.style.top = '0'
-		this.video.style.left = '0'
-		this.video.style.zIndex = '99999'
-		this.video.width = this.videoWidth
-		this.video.height = this.videoHeight
-		this.video.autoplay = true
-		this.video.playsInline = true
-		document.body.appendChild(this.video)
+		// `stop()` clears `this.video`, so a start that finds a different element
+		// there has been stopped and must give up its own stream.
+		const video = document.createElement('video')
+		const stopped = () => this.video !== video
+		this.video = video
+		video.style.opacity = '0'
+		video.style.pointerEvents = 'none'
+		video.style.position = 'fixed'
+		video.style.top = '0'
+		video.style.left = '0'
+		video.style.zIndex = '99999'
+		video.width = this.videoWidth
+		video.height = this.videoHeight
+		video.autoplay = true
+		video.playsInline = true
+		document.body.appendChild(video)
 
 		try {
 			const stream = await navigator.mediaDevices.getUserMedia({
@@ -79,78 +81,64 @@ export class Camera extends Device {
 					facingMode: 'user'
 				}
 			})
-
-			if (this._isStopping) {
+			if (stopped()) {
 				stream.getTracks().forEach(t => t.stop())
-				this.cleanup()
 				return
 			}
 
-			this.video.srcObject = stream
-			await new Promise(resolve => {
-				if (this.video) this.video.onloadeddata = resolve
-				else resolve(true)
-			})
-			await this.video.play()
+			video.srcObject = stream
+			await video.play()
+			if (stopped()) return
+
+			// 2. Load Model
+			if (!this.detector) {
+				const model = faceLandmarksDetection.SupportedModels.MediaPipeFaceMesh
+				const detectorConfig: any = {
+					runtime: 'tfjs',
+					refineLandmarks: true, // We need iris for gaze if possible, though user logic used head pose mostly
+					maxFaces: 1
+				}
+				const detector = await faceLandmarksDetection.createDetector(model, detectorConfig)
+				if (this.detector) detector.dispose()
+				else this.detector = detector
+			}
 		} catch (e) {
+			if (stopped()) return // stopping interrupts play()
 			console.error('Camera start failed:', e)
-			this.cleanup()
+			this.release()
 			throw e
 		}
-
-		// 2. Load Model
-		if (!this.detector) {
-			const model = faceLandmarksDetection.SupportedModels.MediaPipeFaceMesh
-			const detectorConfig: any = {
-				runtime: 'tfjs',
-				refineLandmarks: true, // We need iris for gaze if possible, though user logic used head pose mostly
-				maxFaces: 1
-			}
-			this.detector = await faceLandmarksDetection.createDetector(model, detectorConfig)
-		}
-
-		if (this._isStopping) {
-			this.cleanup()
-			return
-		}
+		if (stopped()) return
 
 		// 3. Start Loop
-		this.loop()
+		this.loop(video)
 		this.dispatchEvent(new Event('start'))
 	}
 
 	async stop(): Promise<void> {
-		this._isStopping = true
 		if (this.rafId) {
 			cancelAnimationFrame(this.rafId)
 			this.rafId = null
 		}
-		
-		if (this.video && this.video.srcObject) {
-			const stream = this.video.srcObject as MediaStream
-			stream.getTracks().forEach(t => t.stop())
-		}
-		
-		this.cleanup()
+		this.release()
 		this.dispatchEvent(new Event('stop'))
 	}
 
-	private cleanup() {
-		if (this.video && this.video.parentNode) {
-			this.video.parentNode.removeChild(this.video)
-		}
+	/** Turn the camera off. The detector is kept, as reloading it is slow. */
+	private release() {
+		const stream = this.video?.srcObject as MediaStream | null | undefined
+		stream?.getTracks().forEach(t => t.stop())
+		this.video?.remove()
 		this.video = null
-		// We can keep the detector instance to avoid reloading the model if we restart
-		// or null it if we want to save memory. For now, keep it.
 	}
 
-	private loop() {
+	private loop(video: HTMLVideoElement) {
 		const frame = async () => {
-			if (this._isStopping) return
+			if (this.video !== video) return
 
-			if (this.detector && this.video && this.video.readyState === 4) {
+			if (this.detector && video.readyState === 4) {
 				try {
-					const faces = await this.detector.estimateFaces(this.video)
+					const faces = await this.detector.estimateFaces(video)
 					const timestamp = Date.now()
 					
 					if (faces.length > 0) {
@@ -169,7 +157,7 @@ export class Camera extends Device {
 				}
 			}
 
-			this.rafId = requestAnimationFrame(frame)
+			if (this.video === video) this.rafId = requestAnimationFrame(frame)
 		}
 		frame()
 	}

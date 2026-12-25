@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import StudioShell from '@/components/ui/StudioShell.vue'
@@ -16,10 +17,9 @@ async function load() {
 	loading.value = true
 	error.value = null
 	try {
-		const res = await playlistsApi.list({ mine: true, limit: 100 })
-		items.value = res.items
+		items.value = await playlistsApi.listAll({ mine: true })
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	} finally {
 		loading.value = false
 	}
@@ -40,14 +40,19 @@ async function createNew() {
 		const doc = await playlistsApi.create({ title: 'Untitled playlist' })
 		router.push(`/studio/playlists/${doc.id}`)
 	} catch (e) {
-		error.value = (e as Error).message
+		error.value = errorMessage(e)
 	}
 }
 
 async function remove(p: PlaylistDoc) {
 	if (!confirm(`Delete "${p.title}"?`)) return
-	await playlistsApi.delete(p.id)
-	items.value = items.value.filter((x) => x.id !== p.id)
+	error.value = null
+	try {
+		await playlistsApi.delete(p.id)
+		items.value = items.value.filter((x) => x.id !== p.id)
+	} catch (e) {
+		error.value = errorMessage(e)
+	}
 }
 </script>
 

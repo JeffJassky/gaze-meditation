@@ -1,4 +1,5 @@
 import type { Session } from '@/api/sessions'
+import { errorMessage } from './errorMessage'
 
 type Linkable = Pick<Session, 'id' | 'slug'>
 
@@ -32,5 +33,5 @@ export function sessionLinkError(err: unknown): string {
 		return 'This older link matches more than one session. Open the session from your list, or ask its creator for a new link.'
 	if (message === 'not_found' || message === 'forbidden')
 		return 'This session does not exist or is not available to you.'
-	return message || 'Unable to open this session.'
+	return errorMessage(err)
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { errorMessage } from '@/utils/errorMessage'
 import { ref } from 'vue'
 import { uploadFile, inferAssetKind, type UploadProgress } from '@/api/uploads'
 import { assetsApi } from '@/api/assets'
@@ -63,7 +64,7 @@ async function run() {
 		})
 	} catch (e) {
 		status.value = 'error'
-		errorMsg.value = (e as Error).message
+		errorMsg.value = errorMessage(e)
 		emit('error', errorMsg.value)
 	}
 }

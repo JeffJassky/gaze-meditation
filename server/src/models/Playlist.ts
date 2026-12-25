@@ -1,4 +1,5 @@
 import { Schema, model, Types, type InferSchemaType, type HydratedDocument } from 'mongoose';
+import { Session } from './Session.js';
 
 /**
  * Playlists are user-owned, ordered collections of sessions.
@@ -42,7 +43,39 @@ playlistSchema.index({ sessions: 1 });
 export type PlaylistDoc = HydratedDocument<InferSchemaType<typeof playlistSchema>>;
 export const Playlist = model<PlaylistDoc>('Playlist', playlistSchema);
 
-export function publicPlaylist(p: PlaylistDoc) {
+/** Which of these sessions a viewer may open: their own, or published and public. */
+export async function openableSessionIds(
+  ids: readonly Types.ObjectId[],
+  viewerId: string | null,
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const readable: Record<string, unknown>[] = [{ status: 'published', visibility: 'public' }];
+  if (viewerId) readable.push({ owner: new Types.ObjectId(viewerId) });
+  const found = await Session.find({ _id: { $in: ids }, $or: readable }, { _id: 1 });
+  return new Set(found.map((s) => s.id));
+}
+
+/**
+ * Projection for API responses. Owners see every entry; everyone else sees only
+ * the sessions they could open, so drafts and private ones aren't revealed.
+ */
+export async function publicPlaylists(playlists: PlaylistDoc[], viewerId: string | null) {
+  const openable = await openableSessionIds(
+    playlists.flatMap((p) => [...p.sessions]),
+    viewerId,
+  );
+  return playlists.map((p) => {
+    const doc = playlistJson(p);
+    if (viewerId && String(p.owner) === viewerId) return doc;
+    return { ...doc, sessions: doc.sessions.filter((id) => openable.has(String(id))) };
+  });
+}
+
+export async function publicPlaylist(p: PlaylistDoc, viewerId: string | null) {
+  return (await publicPlaylists([p], viewerId))[0]!;
+}
+
+function playlistJson(p: PlaylistDoc) {
   return {
     id: p.id,
     owner: p.owner instanceof Types.ObjectId ? p.owner.toString() : p.owner,

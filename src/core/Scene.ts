@@ -59,15 +59,17 @@ export class Scene {
 
 	private phase: ScenePhase = ScenePhase.IDLE
 	private pendingBehaviorResult: any = null
+	/** Bumped by every start(), so media left over from an earlier run is ignored. */
+	private run = 0
+	private readonly skipBehaviors: boolean
 
 	constructor(block: SceneBlock, options: { skipBehaviors?: boolean; devices?: DeviceContext } = {}) {
 		this.config = block.config ?? {}
 		this.id = block.id
 		this.region = block.region
 		this.devices = options.devices ?? null
-		if (!options.skipBehaviors) {
-			this.initBehaviors()
-		}
+		this.skipBehaviors = !!options.skipBehaviors
+		this.initBehaviors()
 	}
 
 	/** Whether the scene is currently running (media or behaviors). */
@@ -85,6 +87,7 @@ export class Scene {
 	// ---------------------------------------------------------------------------
 
 	private initBehaviors() {
+		if (this.skipBehaviors) return
 		const suggestions = this.config.behavior?.suggestions || []
 		for (const suggestion of suggestions) {
 			const behavior = this.createBehavior(suggestion)
@@ -159,6 +162,7 @@ export class Scene {
 		})
 
 		this.context = context
+		const run = ++this.run
 		this.phase = ScenePhase.MEDIA_PLAYING
 		this.progress.value = 0
 		this.startTime = Date.now()
@@ -196,7 +200,9 @@ export class Scene {
 			: Promise.resolve()
 
 		Promise.all([voicePromise, textPromise])
-			.then(() => this.onMediaComplete())
+			.then(() => {
+				if (run === this.run) this.onMediaComplete()
+			})
 			.catch(e => console.error('[Scene] Media sequence failed', e))
 
 		// 2. Start behaviors immediately (they run alongside media).

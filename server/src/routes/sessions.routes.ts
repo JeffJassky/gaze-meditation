@@ -213,12 +213,17 @@ sessionsRouter.patch('/:id', requireAuth, async (req, res, next) => {
         return res.status(400).json({ error: 'invalid_visibility' });
       if (field === 'audience' && !SESSION_AUDIENCE.includes(body[field] as typeof SESSION_AUDIENCE[number]))
         return res.status(400).json({ error: 'invalid_audience' });
-      if (field === 'voiceOrigin' && !VOICE_ORIGIN.includes(body[field] as typeof VOICE_ORIGIN[number]))
+      if (field === 'voiceOrigin' && body[field] !== null && !VOICE_ORIGIN.includes(body[field] as typeof VOICE_ORIGIN[number]))
         return res.status(400).json({ error: 'invalid_voice_origin' });
-      if (field === 'voiceStructure' && !VOICE_STRUCTURE.includes(body[field] as typeof VOICE_STRUCTURE[number]))
+      if (field === 'voiceStructure' && body[field] !== null && !VOICE_STRUCTURE.includes(body[field] as typeof VOICE_STRUCTURE[number]))
         return res.status(400).json({ error: 'invalid_voice_structure' });
       (session as unknown as Record<string, unknown>)[field] = body[field];
     }
+    if (!session.title?.trim()) return res.status(400).json({ error: 'title_required' });
+    // Listeners may be on it right now, and an empty session cannot be played.
+    const live = session.status === 'published' && session.visibility === 'public';
+    if (body.scenes !== undefined && live && session.scenes.length === 0)
+      return res.status(400).json({ error: 'session_empty' });
 
     // Explicit slug change, re-uniquified per owner.
     if (typeof body.slug === 'string' && body.slug.trim() && body.slug !== session.slug) {
@@ -275,6 +280,7 @@ sessionsRouter.post('/:id/publish', requireAuth, async (req, res, next) => {
     if (!session) return res.status(404).json({ error: 'not_found' });
     if (!isOwner(session, currentUserId(req)))
       return res.status(403).json({ error: 'forbidden' });
+    if (session.scenes.length === 0) return res.status(400).json({ error: 'session_empty' });
     const published = await Session.findOneAndUpdate(
       { _id: session._id, updatedAt: revision, visibility },
       { $set: { status: 'published', publishedAt: session.publishedAt ?? new Date() } },
@@ -289,6 +295,8 @@ sessionsRouter.post('/:id/publish', requireAuth, async (req, res, next) => {
 
 sessionsRouter.post('/:id/unpublish', requireAuth, async (req, res, next) => {
   try {
+    if (!Types.ObjectId.isValid(String(req.params.id)))
+      return res.status(404).json({ error: 'not_found' });
     const session = await Session.findById(req.params.id);
     if (!session) return res.status(404).json({ error: 'not_found' });
     if (!isOwner(session, currentUserId(req)))
