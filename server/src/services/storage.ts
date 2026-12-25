@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { config } from '../config.js';
 
@@ -29,6 +29,21 @@ export function publicUrlForKey(key: string): string {
     return `${config.s3.endpoint.replace(/\/$/, '')}/${config.s3.bucket}/${key}`;
   }
   return `https://${config.s3.bucket}.s3.${config.s3.region}.amazonaws.com/${key}`;
+}
+
+/** Metadata of a stored object, or null if nothing was uploaded at `key`. */
+export async function headObject(
+  key: string,
+): Promise<{ contentType?: string; size: number } | null> {
+  try {
+    const res = await s3.send(new HeadObjectCommand({ Bucket: config.s3.bucket, Key: key }));
+    return { contentType: res.ContentType, size: res.ContentLength ?? 0 };
+  } catch (e) {
+    if ((e as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) {
+      return null;
+    }
+    throw e;
+  }
 }
 
 /**

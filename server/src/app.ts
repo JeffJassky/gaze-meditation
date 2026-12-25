@@ -31,7 +31,13 @@ export function createApp(): Express {
       secret: config.session.secret,
       resave: false,
       saveUninitialized: false,
-      store: MongoStore.create({ mongoUrl: config.mongodbUri }),
+      // connect-mongo defaults to a collection named `sessions`, which is also
+      // where authored content lives. Login rows have no owner or slug, so the
+      // second one would violate that collection's unique (owner, slug) index.
+      store: MongoStore.create({
+        mongoUrl: config.mongodbUri,
+        collectionName: 'login_sessions',
+      }),
       cookie: config.session.cookie,
     }),
   );

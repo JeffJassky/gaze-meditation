@@ -160,7 +160,7 @@ playlistsRouter.get('/:id', async (req, res, next) => {
       body.sessionDocs = playlist.sessions
         .map((id) => byId.get(id.toString()))
         .filter(Boolean)
-        .map((s) => publicSession(s!));
+        .map((s) => publicSession(s!, userId));
     }
 
     res.json(body);

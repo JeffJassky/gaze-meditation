@@ -24,6 +24,7 @@ const userSchema = new Schema(
     },
     emailVerifiedAt: { type: Date, default: null },
     emailVerificationToken: { type: String, default: null },
+    emailVerificationExpiresAt: { type: Date, default: null },
 
     // Pending email change (not yet confirmed)
     pendingEmail: { type: String, default: null, lowercase: true, trim: true },
@@ -33,6 +34,12 @@ const userSchema = new Schema(
     passwordHash: { type: String, required: true },
     passwordResetToken: { type: String, default: null },
     passwordResetExpiresAt: { type: Date, default: null },
+    // The address the reset link was sent to; it is void once that changes.
+    passwordResetEmail: { type: String, default: null },
+
+    // Incremented whenever the password changes. Logins and reset links carry
+    // the version they were issued under and stop working when it moves on.
+    authVersion: { type: Number, default: 0 },
 
     // Free-form user preferences — updated via dot-notation PATCH
     settings: { type: Schema.Types.Mixed, default: {} },
@@ -100,6 +107,41 @@ export const User = model<UserDoc>('User', userSchema);
 
 export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, 12);
+}
+
+/**
+ * Filter matching a user only while their credentials are unchanged since
+ * `user` was loaded. Accounts created before `authVersion` existed lack it.
+ */
+export function atAuthVersion(user: UserDoc) {
+  const v = user.authVersion ?? 0;
+  return { _id: user._id, authVersion: v === 0 ? { $in: [0, null] } : v };
+}
+
+/**
+ * Set a new password, invalidating every existing login and reset link.
+ * Returns the updated user, or null if the credentials changed (or `extra`
+ * stopped matching) in the meantime.
+ */
+export async function replacePassword(
+  user: UserDoc,
+  password: string,
+  extra: Record<string, unknown> = {},
+): Promise<UserDoc | null> {
+  const passwordHash = await hashPassword(password);
+  return User.findOneAndUpdate(
+    { ...extra, ...atAuthVersion(user) },
+    {
+      $set: {
+        passwordHash,
+        passwordResetToken: null,
+        passwordResetExpiresAt: null,
+        passwordResetEmail: null,
+      },
+      $inc: { authVersion: 1 },
+    },
+    { new: true },
+  );
 }
 
 /**

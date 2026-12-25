@@ -1,14 +1,11 @@
 import { Router } from 'express';
-import crypto from 'node:crypto';
 import passport from 'passport';
-import { User, hashPassword, publicUser, type UserDoc } from '../models/User.js';
+import { User, atAuthVersion, hashPassword, publicUser, replacePassword, type UserDoc } from '../models/User.js';
 import { sendMail } from '../services/mail.js';
 import { config } from '../config.js';
-import { requireAuth } from '../auth/middleware.js';
+import { EMAIL_VERIFY_TTL_MS, RESET_TOKEN_TTL_MS, newToken, parseToken } from '../lib/tokens.js';
 
 export const authRouter = Router();
-
-const RESET_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
 /** POST /auth/register — username + password; email optional */
 authRouter.post('/register', async (req, res, next) => {
@@ -36,8 +33,9 @@ authRouter.post('/register', async (req, res, next) => {
 
     // If email was provided, send a verification email (non-blocking to sign-in).
     if (cleanEmail) {
-      const token = crypto.randomBytes(32).toString('hex');
+      const token = newToken();
       user.emailVerificationToken = token;
+      user.emailVerificationExpiresAt = new Date(Date.now() + EMAIL_VERIFY_TTL_MS);
       await user.save();
       await sendMail({
         to: cleanEmail,
@@ -101,8 +99,9 @@ authRouter.get('/me', (req, res) => {
  */
 authRouter.post('/verify-email', async (req, res, next) => {
   try {
-    const { token } = req.body ?? {};
-    if (!token) return res.status(400).json({ error: 'token_required' });
+    if (!req.body?.token) return res.status(400).json({ error: 'token_required' });
+    const token = parseToken(req.body.token);
+    if (!token) return res.status(400).json({ error: 'invalid_or_expired_token' });
 
     // Pending change takes priority (more specific match)
     const pendingUser = await User.findOne({
@@ -110,20 +109,51 @@ authRouter.post('/verify-email', async (req, res, next) => {
       pendingEmailExpiresAt: { $gt: new Date() },
     });
     if (pendingUser) {
-      pendingUser.email = pendingUser.pendingEmail;
-      pendingUser.emailVerifiedAt = new Date();
-      pendingUser.pendingEmail = null;
-      pendingUser.pendingEmailToken = null;
-      pendingUser.pendingEmailExpiresAt = null;
-      await pendingUser.save();
-      return res.json({ ok: true, email: pendingUser.email });
+      const email = pendingUser.pendingEmail;
+      try {
+        // Matching on the token again means a newer request for a different
+        // address wins over this link. Links mailed to the old address die here.
+        const updated = await User.findOneAndUpdate(
+          { _id: pendingUser._id, pendingEmailToken: token, pendingEmail: email },
+          {
+            $set: {
+              email,
+              emailVerifiedAt: new Date(),
+              emailVerificationToken: null,
+              emailVerificationExpiresAt: null,
+              pendingEmail: null,
+              pendingEmailToken: null,
+              pendingEmailExpiresAt: null,
+              passwordResetToken: null,
+              passwordResetExpiresAt: null,
+              passwordResetEmail: null,
+            },
+          },
+          { new: true },
+        );
+        if (!updated) return res.status(400).json({ error: 'invalid_or_expired_token' });
+        return res.json({ ok: true, email: updated.email });
+      } catch (err) {
+        // Someone else claimed the address after this change was requested.
+        if ((err as { code?: number }).code === 11000) {
+          return res.status(409).json({ error: 'email_taken' });
+        }
+        throw err;
+      }
     }
 
-    const user = await User.findOne({ emailVerificationToken: token });
+    const user = await User.findOneAndUpdate(
+      { emailVerificationToken: token, emailVerificationExpiresAt: { $gt: new Date() } },
+      {
+        $set: {
+          emailVerifiedAt: new Date(),
+          emailVerificationToken: null,
+          emailVerificationExpiresAt: null,
+        },
+      },
+      { new: true },
+    );
     if (!user) return res.status(400).json({ error: 'invalid_or_expired_token' });
-    user.emailVerifiedAt = new Date();
-    user.emailVerificationToken = null;
-    await user.save();
     res.json({ ok: true, email: user.email });
   } catch (err) {
     next(err);
@@ -132,7 +162,8 @@ authRouter.post('/verify-email', async (req, res, next) => {
 
 /**
  * POST /auth/password/forgot — accepts { username } or { email }
- * Always responds 200 to avoid account enumeration.
+ * Always responds 200 to avoid account enumeration. Mail only goes to a
+ * verified address: an unverified one may belong to somebody else.
  */
 authRouter.post('/password/forgot', async (req, res, next) => {
   try {
@@ -145,11 +176,23 @@ authRouter.post('/password/forgot', async (req, res, next) => {
     if (!query) return res.status(400).json({ error: 'username_or_email_required' });
 
     const user = await User.findOne(query);
-    if (user && user.email) {
-      const token = crypto.randomBytes(32).toString('hex');
-      user.passwordResetToken = token;
-      user.passwordResetExpiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
-      await user.save();
+    const token = newToken();
+    // Conditional write: if the address or password changes while this request
+    // is in flight, no token is stored and no mail is sent.
+    const issued =
+      user?.email && user.emailVerifiedAt
+        ? await User.updateOne(
+            { ...atAuthVersion(user), email: user.email },
+            {
+              $set: {
+                passwordResetToken: token,
+                passwordResetExpiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
+                passwordResetEmail: user.email,
+              },
+            },
+          )
+        : null;
+    if (user?.email && issued?.matchedCount) {
       await sendMail({
         to: user.email,
         subject: `Reset your ${config.mail.appName} password`,
@@ -171,17 +214,24 @@ authRouter.post('/password/forgot', async (req, res, next) => {
 /** POST /auth/password/reset */
 authRouter.post('/password/reset', async (req, res, next) => {
   try {
-    const { token, password } = req.body ?? {};
-    if (!token || !password) return res.status(400).json({ error: 'token_and_password_required' });
+    const { password } = req.body ?? {};
+    if (!req.body?.token || !password || typeof password !== 'string') {
+      return res.status(400).json({ error: 'token_and_password_required' });
+    }
+    const token = parseToken(req.body.token);
+    if (!token) return res.status(400).json({ error: 'invalid_or_expired_token' });
     const user = await User.findOne({
       passwordResetToken: token,
       passwordResetExpiresAt: { $gt: new Date() },
     });
-    if (!user) return res.status(400).json({ error: 'invalid_or_expired_token' });
-    user.passwordHash = await hashPassword(password);
-    user.passwordResetToken = null;
-    user.passwordResetExpiresAt = null;
-    await user.save();
+    if (!user?.email || user.passwordResetEmail !== user.email) {
+      return res.status(400).json({ error: 'invalid_or_expired_token' });
+    }
+    const updated = await replacePassword(user, password, {
+      passwordResetToken: token,
+      email: user.email,
+    });
+    if (!updated) return res.status(400).json({ error: 'invalid_or_expired_token' });
     res.json({ ok: true });
   } catch (err) {
     next(err);

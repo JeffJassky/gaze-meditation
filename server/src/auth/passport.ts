@@ -18,13 +18,15 @@ export function configurePassport(): void {
   );
 
   passport.serializeUser((user, done) => {
-    done(null, (user as UserDoc).id);
+    const u = user as UserDoc;
+    done(null, { id: u.id, v: u.authVersion ?? 0 });
   });
 
-  passport.deserializeUser(async (id: string, done) => {
+  passport.deserializeUser(async (login: { id?: string; v?: number }, done) => {
     try {
-      const user = await User.findById(id);
-      done(null, user || false);
+      const user = login?.id ? await User.findById(login.id) : null;
+      // A login issued before the last password change is no longer valid.
+      done(null, user && (user.authVersion ?? 0) === login.v ? user : false);
     } catch (err) {
       done(err as Error);
     }

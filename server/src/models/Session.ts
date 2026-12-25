@@ -145,10 +145,33 @@ export const Session = model<SessionDoc>('Session', sessionSchema);
 // --- Helpers --------------------------------------------------------
 
 /**
- * Public-safe projection of a session. Excludes nothing sensitive today, but
- * gives us one place to adjust what the API exposes.
+ * The files a session actually uses, as opposed to everything in its asset
+ * drawer. Config blobs are free-form, so any string in them that names an asset
+ * (by key or by id) counts as a reference.
  */
-export function publicSession(s: SessionDoc) {
+export function referencedMedia(s: SessionDoc): { keys: Set<string>; assets: SessionDoc['assets'] } {
+  const strings = new Set<string>();
+  JSON.stringify(
+    [s.audio, s.masterAudio, s.theme, s.settings, s.scenes, s.coverAssetId],
+    (_k, v) => {
+      if (typeof v === 'string') strings.add(v.replace(/^\/+/, ''));
+      return v;
+    },
+  );
+  const assets = s.assets.filter(
+    (a) => strings.has(a.key) || strings.has(a.id),
+  ) as unknown as SessionDoc['assets'];
+  const keys = new Set([...strings].filter((v) => v.startsWith('u/')));
+  for (const a of assets) keys.add(a.key);
+  return { keys, assets };
+}
+
+/**
+ * Projection of a session for API responses. The owner sees the whole asset
+ * drawer; everyone else sees only the files the session uses.
+ */
+export function publicSession(s: SessionDoc, viewerId: string | null) {
+  const isOwner = !!viewerId && String(s.owner) === viewerId;
   return {
     id: s.id,
     owner: s.owner instanceof Types.ObjectId ? s.owner.toString() : s.owner,
@@ -168,7 +191,7 @@ export function publicSession(s: SessionDoc) {
     voiceOrigin: s.voiceOrigin,
     voiceStructure: s.voiceStructure,
     masterAudio: s.masterAudio,
-    assets: s.assets,
+    assets: isOwner ? s.assets : referencedMedia(s).assets,
     scenes: s.scenes,
     settings: s.settings,
     createdAt: s.createdAt,

@@ -1,16 +1,15 @@
 import { Router } from 'express';
-import crypto from 'node:crypto';
 import { requireAuth } from '../auth/middleware.js';
-import { User, hashPassword, publicUser, publicProfile, redactSettings, type UserDoc } from '../models/User.js';
+import { User, publicUser, publicProfile, redactSettings, replacePassword, type UserDoc } from '../models/User.js';
 import { Playlist, publicPlaylist } from '../models/Playlist.js';
 import { Asset } from '../models/Asset.js';
 import { getObject } from '../services/storage.js';
 import { sendMail } from '../services/mail.js';
 import { config } from '../config.js';
+import { EMAIL_VERIFY_TTL_MS, newToken } from '../lib/tokens.js';
+import { ownerOfKey } from '../lib/mediaAccess.js';
 
 export const usersRouter = Router();
-
-const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 
 /** GET /users/me */
 usersRouter.get('/me', requireAuth, (req, res) => {
@@ -42,8 +41,12 @@ usersRouter.patch('/me', requireAuth, async (req, res, next) => {
       if (avatarAssetKey === null) {
         user.avatarAssetKey = null;
       } else if (typeof avatarAssetKey === 'string') {
-        const asset = await Asset.findOne({ owner: user._id, key: avatarAssetKey });
-        if (!asset) return res.status(400).json({ error: 'invalid_avatar_asset' });
+        const asset = await Asset.findOne({
+          owner: user._id,
+          key: avatarAssetKey,
+          kind: 'profile-image',
+        });
+        if (!asset || ownerOfKey(avatarAssetKey) !== user.id) return res.status(400).json({ error: 'invalid_avatar_asset' });
         user.avatarAssetKey = avatarAssetKey;
       }
     }
@@ -72,13 +75,14 @@ usersRouter.post('/me/email', requireAuth, async (req, res, next) => {
     const taken = await User.findOne({ email: clean, _id: { $ne: user._id } });
     if (taken) return res.status(409).json({ error: 'email_taken' });
 
-    const token = crypto.randomBytes(32).toString('hex');
+    const token = newToken();
 
     if (!user.email) {
       // Initial email set: store directly but unverified, use emailVerificationToken path.
       user.email = clean;
       user.emailVerifiedAt = null;
       user.emailVerificationToken = token;
+      user.emailVerificationExpiresAt = new Date(Date.now() + EMAIL_VERIFY_TTL_MS);
     } else {
       // Change flow: hold in pendingEmail until confirmed.
       user.pendingEmail = clean;
@@ -127,15 +131,22 @@ usersRouter.post('/me/password', requireAuth, async (req, res, next) => {
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ error: 'current_and_new_password_required' });
     }
-    if (String(newPassword).length < 8) {
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
+      return res.status(400).json({ error: 'current_and_new_password_required' });
+    }
+    if (newPassword.length < 8) {
       return res.status(400).json({ error: 'password_too_short' });
     }
     const ok = await user.verifyPassword(currentPassword);
     if (!ok) return res.status(401).json({ error: 'invalid_current_password' });
 
-    user.passwordHash = await hashPassword(newPassword);
-    await user.save();
-    res.json({ ok: true });
+    const updated = await replacePassword(user, newPassword);
+    if (!updated) return res.status(409).json({ error: 'password_changed_elsewhere' });
+    // Every login is now void, including this one, so sign this browser back in.
+    req.login(updated, (err) => {
+      if (err) return next(err);
+      res.json({ ok: true });
+    });
   } catch (err) {
     next(err);
   }
@@ -271,11 +282,15 @@ usersRouter.get('/:username/avatar', async (req, res, next) => {
   try {
     const user = await User.findOne({ username: req.params.username });
     if (!user?.avatarAssetKey) return res.status(404).json({ error: 'no_avatar' });
+    // This route is public, so never serve a file the user didn't upload.
+    if (ownerOfKey(user.avatarAssetKey) !== user.id) {
+      return res.status(404).json({ error: 'no_avatar' });
+    }
 
     const result = await getObject(user.avatarAssetKey);
-    if (!result.body) return res.status(404).json({ error: 'not_found' });
+    if (!result.body || !result.contentType?.startsWith('image/')) return res.status(404).json({ error: 'not_found' });
 
-    if (result.contentType) res.setHeader('Content-Type', result.contentType);
+    res.setHeader('Content-Type', result.contentType);
     if (result.contentLength) res.setHeader('Content-Length', result.contentLength);
     res.setHeader('Cache-Control', 'public, max-age=3600');
 

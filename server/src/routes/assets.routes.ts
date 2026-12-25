@@ -3,14 +3,16 @@ import { Types } from 'mongoose';
 import { requireAuth } from '../auth/middleware.js';
 import { Asset, publicAsset, ASSET_KINDS, type AssetKind } from '../models/Asset.js';
 import { isValidMimeForKind, isValidSizeForKind, ASSET_KIND_CONFIG } from '@shared/constants/assets.js';
-import { getObject } from '../services/storage.js';
+import { canReadMedia, ownerOfKey } from '../lib/mediaAccess.js';
+import { getObject, headObject } from '../services/storage.js';
 import type { UserDoc } from '../models/User.js';
 
 /**
  * /assets — CRUD-lite routes for the shared Asset collection.
  *
- * All routes are auth-required and scoped to the caller. A user cannot
- * read or delete another user's assets. There's no create endpoint here
+ * Asset rows are auth-required and scoped to the caller. A user cannot read
+ * or delete another user's assets. The one exception is `/assets/file/*`,
+ * which also serves files used by public sessions (see lib/mediaAccess). There's no create endpoint here
  * because uploads go through `/uploads/sign` + direct S3 PUT; after the
  * client completes the upload it calls POST /assets to register a row.
  */
@@ -132,16 +134,21 @@ assetsRouter.get('/voice/:hash', requireAuth, async (req, res, next) => {
 /**
  * GET /assets/file/*
  *
- * Authenticated proxy that streams an S3 object by its key. Assets stay
- * private in the bucket — the server validates the session cookie and
- * streams the bytes through. Supports Range requests for audio seeking.
+ * Proxy that streams an S3 object by its key. Assets stay private in the
+ * bucket; `canReadMedia` decides who may read each one. Guests are allowed so
+ * public sessions play signed out. A denied file looks the same as a missing one.
  */
-assetsRouter.get('/file/*', requireAuth, async (req, res, next) => {
+assetsRouter.get('/file/*', async (req, res, next) => {
   try {
     // The key is everything after `/file/`.
-    const key = (req.params as Record<string, string>)[0];
+    const key = (req.params as unknown as Record<string, string>)[0];
     if (!key) {
       res.status(400).json({ error: 'missing_key' });
+      return;
+    }
+
+    if (!(await canReadMedia(key, currentUserId(req)))) {
+      res.status(404).json({ error: 'not_found' });
       return;
     }
 
@@ -154,6 +161,9 @@ assetsRouter.get('/file/*', requireAuth, async (req, res, next) => {
     if (result.contentType) res.setHeader('Content-Type', result.contentType);
     if (result.contentLength) res.setHeader('Content-Length', result.contentLength);
     res.setHeader('Cache-Control', 'private, max-age=3600');
+    // Don't reuse one account's cached copy after switching to another.
+    res.vary('Cookie');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
 
     // AWS SDK v3 body exposes .transformToByteArray() on all runtimes.
     const bytes = await (result.body as { transformToByteArray(): Promise<Uint8Array> }).transformToByteArray();
@@ -212,7 +222,7 @@ assetsRouter.post('/', requireAuth, async (req, res, next) => {
       res.status(401).json({ error: 'unauthorized' });
       return;
     }
-    const { kind, key, label, contentType, size, meta } = req.body ?? {};
+    const { kind, key, label, meta } = req.body ?? {};
     if (!kind || !(ASSET_KINDS as readonly string[]).includes(kind)) {
       res.status(400).json({ error: 'invalid_kind' });
       return;
@@ -221,29 +231,9 @@ assetsRouter.post('/', requireAuth, async (req, res, next) => {
       res.status(400).json({ error: 'invalid_key' });
       return;
     }
-
-    // Validate MIME type against the declared kind.
-    if (typeof contentType === 'string' && contentType.length > 0) {
-      if (!isValidMimeForKind(kind as AssetKind, contentType)) {
-        const config = ASSET_KIND_CONFIG[kind as AssetKind];
-        res.status(400).json({
-          error: 'invalid_content_type',
-          message: `"${contentType}" is not allowed for ${config?.label ?? kind}. Expected: ${config?.mimePatterns.join(', ')}`,
-        });
-        return;
-      }
-    }
-
-    // Validate file size against the kind's maximum.
-    if (typeof size === 'number' && size > 0) {
-      if (!isValidSizeForKind(kind as AssetKind, size)) {
-        const config = ASSET_KIND_CONFIG[kind as AssetKind];
-        res.status(400).json({
-          error: 'file_too_large',
-          message: `File size exceeds maximum of ${config?.maxSizeLabel ?? 'unknown'} for ${config?.label ?? kind}`,
-        });
-        return;
-      }
+    if (ownerOfKey(key) !== userId) {
+      res.status(403).json({ error: 'forbidden_key' });
+      return;
     }
 
     const existing = await Asset.findOne({
@@ -255,14 +245,37 @@ assetsRouter.post('/', requireAuth, async (req, res, next) => {
       return;
     }
 
+    // Validate the stored object itself, not what the client says about it.
+    const stored = await headObject(key);
+    if (!stored) {
+      res.status(400).json({ error: 'upload_not_found' });
+      return;
+    }
+    const contentType = stored.contentType ?? '';
+    const kindConfig = ASSET_KIND_CONFIG[kind as AssetKind];
+    if (!isValidMimeForKind(kind as AssetKind, contentType)) {
+      res.status(400).json({
+        error: 'invalid_content_type',
+        message: `"${contentType}" is not allowed for ${kindConfig.label}. Expected: ${kindConfig.mimePatterns.join(', ')}`,
+      });
+      return;
+    }
+    if (!isValidSizeForKind(kind as AssetKind, stored.size)) {
+      res.status(400).json({
+        error: 'file_too_large',
+        message: `File size exceeds maximum of ${kindConfig.maxSizeLabel} for ${kindConfig.label}`,
+      });
+      return;
+    }
+
     // isSystem is NEVER set via the API — only via server-side scripts.
     const doc = await Asset.create({
       owner: new Types.ObjectId(userId),
       kind,
       key,
       label: typeof label === 'string' ? label : '',
-      contentType: typeof contentType === 'string' ? contentType : '',
-      size: typeof size === 'number' ? size : 0,
+      contentType,
+      size: stored.size,
       isSystem: false,
       meta: meta && typeof meta === 'object' ? meta : {},
     });

@@ -124,7 +124,7 @@ sessionsRouter.get('/', async (req, res, next) => {
     ]);
 
     res.json({
-      items: items.map(publicSession),
+      items: items.map((s) => publicSession(s, userId)),
       page,
       limit,
       total,
@@ -137,17 +137,30 @@ sessionsRouter.get('/', async (req, res, next) => {
 
 // ---------- read one ----------
 
-/** Resolve a session by slug or ObjectId for backward compat. */
+/**
+ * Resolve a session by id. Bare slugs still work for older links, but slugs
+ * are only unique per owner: if the caller can read more than one match we
+ * refuse rather than guess which creator's session was meant.
+ */
 sessionsRouter.get('/:idOrSlug', async (req, res, next) => {
   try {
     const param = String(req.params.idOrSlug);
-    const session = Types.ObjectId.isValid(param)
-      ? await Session.findById(param)
-      : await Session.findOne({ slug: param });
-    if (!session) return res.status(404).json({ error: 'not_found' });
-    if (!canRead(session, currentUserId(req)))
-      return res.status(403).json({ error: 'forbidden' });
-    res.json(publicSession(session));
+    const userId = currentUserId(req);
+
+    // `ObjectId.isValid` also accepts any 12-character string, which would
+    // swallow ordinary slugs, so match the 24-character hex form explicitly.
+    const byId = /^[0-9a-f]{24}$/i.test(param) ? await Session.findById(param) : null;
+    if (byId) {
+      if (!canRead(byId, userId)) return res.status(403).json({ error: 'forbidden' });
+      return res.json(publicSession(byId, userId));
+    }
+
+    const readable: Record<string, unknown>[] = [{ status: 'published', visibility: 'public' }];
+    if (userId) readable.push({ owner: new Types.ObjectId(userId) });
+    const matches = await Session.find({ slug: param, $or: readable }).limit(2);
+    if (matches.length > 1) return res.status(409).json({ error: 'ambiguous_link' });
+    if (!matches[0]) return res.status(404).json({ error: 'not_found' });
+    res.json(publicSession(matches[0], userId));
   } catch (err) {
     next(err);
   }
@@ -174,7 +187,7 @@ sessionsRouter.post('/', requireAuth, async (req, res, next) => {
     }
 
     const session = await Session.create(doc);
-    res.status(201).json(publicSession(session));
+    res.status(201).json(publicSession(session, user.id));
   } catch (err) {
     next(err);
   }
@@ -219,7 +232,7 @@ sessionsRouter.patch('/:id', requireAuth, async (req, res, next) => {
     }
 
     await session.save();
-    res.json(publicSession(session));
+    res.json(publicSession(session, currentUserId(req)));
   } catch (err) {
     next(err);
   }
@@ -244,16 +257,31 @@ sessionsRouter.delete('/:id', requireAuth, async (req, res, next) => {
 
 // ---------- publish / unpublish ----------
 
+/**
+ * POST /sessions/:id/publish — body: { updatedAt, visibility }
+ *
+ * The caller names the saved revision and audience it means to publish. If
+ * either differs from what is stored, nothing is published.
+ */
 sessionsRouter.post('/:id/publish', requireAuth, async (req, res, next) => {
   try {
+    const { updatedAt, visibility } = req.body ?? {};
+    const revision = new Date(typeof updatedAt === 'string' ? updatedAt : NaN);
+    if (Number.isNaN(revision.getTime()) || !SESSION_VISIBILITY.includes(visibility))
+      return res.status(400).json({ error: 'revision_and_visibility_required' });
+    if (!Types.ObjectId.isValid(String(req.params.id)))
+      return res.status(404).json({ error: 'not_found' });
     const session = await Session.findById(req.params.id);
     if (!session) return res.status(404).json({ error: 'not_found' });
     if (!isOwner(session, currentUserId(req)))
       return res.status(403).json({ error: 'forbidden' });
-    session.status = 'published';
-    session.publishedAt = session.publishedAt ?? new Date();
-    await session.save();
-    res.json(publicSession(session));
+    const published = await Session.findOneAndUpdate(
+      { _id: session._id, updatedAt: revision, visibility },
+      { $set: { status: 'published', publishedAt: session.publishedAt ?? new Date() } },
+      { new: true },
+    );
+    if (!published) return res.status(409).json({ error: 'stale_revision' });
+    res.json(publicSession(published, currentUserId(req)));
   } catch (err) {
     next(err);
   }
@@ -267,7 +295,7 @@ sessionsRouter.post('/:id/unpublish', requireAuth, async (req, res, next) => {
       return res.status(403).json({ error: 'forbidden' });
     session.status = 'draft';
     await session.save();
-    res.json(publicSession(session));
+    res.json(publicSession(session, currentUserId(req)));
   } catch (err) {
     next(err);
   }
