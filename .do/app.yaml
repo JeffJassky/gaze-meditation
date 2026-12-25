@@ -48,4 +48,3 @@ databases:
     production: true
     cluster_name: storyfolder-mongo
     db_name: gaze
-    db_user: gaze-app
