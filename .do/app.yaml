@@ -36,8 +36,18 @@ services:
       - { key: S3_ENDPOINT, value: https://nyc3.digitaloceanspaces.com }
       - { key: S3_REGION, value: us-east-1 }
       - { key: S3_BUCKET, value: gaze }
-      - { key: MONGODB_URI, type: SECRET }
+      - { key: MONGODB_URI, value: "${db.DATABASE_URL}" }
       - { key: SESSION_SECRET, type: SECRET }
       - { key: S3_ACCESS_KEY_ID, type: SECRET }
       - { key: S3_SECRET_ACCESS_KEY, type: SECRET }
       - { key: SENDGRID_API_KEY, type: SECRET }
+databases:
+  # Shared cluster. gaze-app must be limited to the gaze database: other
+  # projects' data lives on the same cluster.
+  - name: db
+    engine: MONGODB
+    version: "7"
+    production: true
+    cluster_name: storyfolder-mongo
+    db_name: gaze
+    db_user: gaze-app
