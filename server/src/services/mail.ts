@@ -47,6 +47,11 @@ export async function sendMail(input: SendMailInput): Promise<void> {
   }`;
 
   if (!config.mail.apiKey) {
+    // The text holds live sign-in links, which must not end up in hosted logs.
+    if (config.env === 'production') {
+      console.error('[gaze] mail not sent: SENDGRID_API_KEY is not set');
+      return;
+    }
     console.log('[gaze] mail (dev, no SENDGRID_API_KEY)', {
       to: input.to,
       subject: input.subject,

@@ -1,0 +1,12 @@
+# Static client. App Platform copies /app/dist out of this image.
+FROM node:22-slim
+WORKDIR /app
+# yarn.lock, because package-lock.json was generated on macOS and lacks the
+# Linux builds of esbuild and rollup.
+COPY package.json yarn.lock ./
+RUN yarn install --frozen-lockfile
+COPY . .
+# Same-origin API, see the ingress rules in .do/app.yaml.
+ARG VITE_API_URL=/api
+ENV VITE_API_URL=$VITE_API_URL
+RUN yarn build

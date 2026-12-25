@@ -1,0 +1,14 @@
+# API server. Built from the repo root because it imports ../shared.
+FROM node:22-slim
+WORKDIR /app
+# The root package.json marks shared/ as ES modules.
+COPY package.json ./
+COPY server/package.json server/package-lock.json server/
+RUN cd server && npm ci --omit=dev
+COPY shared shared
+COPY server/tsconfig.json server/
+COPY server/src server/src
+ENV NODE_ENV=production
+WORKDIR /app/server
+USER node
+CMD ["npm", "start"]
