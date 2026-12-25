@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Session } from '@/api/sessions'
 import SessionCard from './SessionCard.vue'
+import { theaterPath } from '@/utils/sessionLink'
 
 defineProps<{
 	tutorialSession: Session | null
@@ -26,7 +27,7 @@ const emit = defineEmits<{
 		<div class="space-y-4">
 			<!-- Tutorial CTA -->
 			<RouterLink
-				:to="tutorialSession ? `/theater/${tutorialSession.slug}` : '/sessions'"
+				:to="tutorialSession ? theaterPath(tutorialSession) : '/sessions'"
 				:class="[
 					'group relative bg-surface-secondary border border-accent/30 p-8 rounded-2xl hover:border-accent transition-all overflow-hidden block no-underline',
 					(!userSelected || !tutorialSession) && 'opacity-50 cursor-not-allowed pointer-events-none'

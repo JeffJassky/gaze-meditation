@@ -5,6 +5,7 @@ import { Dropdown as VDropdown } from 'floating-vue'
 import StudioShell from '@/components/ui/StudioShell.vue'
 import { su } from '@/components/ui/studioUi'
 import { sessionsApi, type Session, type SessionStatus } from '@/api/sessions'
+import { studioSessionPath } from '@/utils/sessionLink'
 
 const router = useRouter()
 const confirmingDelete = ref<Session | null>(null)
@@ -96,7 +97,7 @@ const grouped = computed(() => {
 async function createNew() {
 	try {
 		const doc = await sessionsApi.create({ title: 'Untitled session' })
-		router.push(`/studio/sessions/${doc.slug}`)
+		router.push(studioSessionPath(doc))
 	} catch (e) {
 		error.value = (e as Error).message
 	}
@@ -114,7 +115,7 @@ async function duplicate(s: Session) {
 		assets: s.assets,
 		isAdult: s.isAdult,
 	})
-	router.push(`/studio/sessions/${copy.slug}`)
+	router.push(studioSessionPath(copy))
 }
 
 function confirmDelete(s: Session) {
@@ -216,7 +217,7 @@ function formatDate(iso: string): string {
 					<RouterLink
 						v-for="s in group.items"
 						:key="s.id"
-						:to="`/studio/sessions/${s.slug}`"
+						:to="studioSessionPath(s)"
 						class="bg-surface-secondary/80 border border-edge rounded-xl p-4 flex items-start gap-4 hover:border-edge-secondary transition cursor-pointer no-underline">
 						<div class="flex-1 min-w-0">
 							<div class="flex items-center gap-2 mb-1">

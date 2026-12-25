@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, type Ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
 
 /**
  * Tracks whether a reactive source has diverged from its last-saved state.
@@ -8,19 +8,20 @@ import { computed, onBeforeUnmount, onMounted, type Ref } from 'vue'
  *
  * Returns:
  *   - `dirty`      — computed boolean, true when current !== snapshot
- *   - `markClean`  — call after a successful save to re-snapshot
+ *   - `markClean`  — call after a successful save to re-snapshot. Pass the
+ *                    saved document when the local copy has newer edits.
  *
  * Automatically registers a `beforeunload` guard that prompts when dirty.
  */
 export function useDirtyTracking<T>(source: Ref<T | null>) {
-	const snapshot: Ref<string> = { value: '' } as Ref<string>
+	const snapshot = ref('')
 
 	const dirty = computed(() =>
 		source.value ? JSON.stringify(source.value) !== snapshot.value : false,
 	)
 
-	function markClean() {
-		snapshot.value = JSON.stringify(source.value)
+	function markClean(saved: T | null = source.value) {
+		snapshot.value = JSON.stringify(saved)
 	}
 
 	function onBeforeUnload(e: BeforeUnloadEvent) {

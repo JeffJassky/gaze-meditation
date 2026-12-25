@@ -12,6 +12,8 @@ import TheaterLoadingOverlay from './TheaterLoadingOverlay.vue'
 import SessionCard from '@/components/dashboard/SessionCard.vue'
 import { getSceneEffectiveTheme } from '@/utils/themeResolver'
 import { assetUrl } from '@/utils/assetUrl'
+import { sessionLinkError, sessionRefFromParam } from '@/utils/sessionLink'
+import { notify } from '@/composables/useNotifications'
 import { voiceService } from '@/services/voiceService'
 import { playbackSpeed } from '@/state/playback'
 import { auth } from '@/state/auth'
@@ -466,9 +468,10 @@ onMounted(async () => {
 		activeSession.value = props.program
 	} else if (props.sessionSlug) {
 		try {
-			activeSession.value = await sessionsApi.get(props.sessionSlug)
+			activeSession.value = await sessionsApi.get(sessionRefFromParam(props.sessionSlug))
 		} catch (e) {
 			console.error(`[Theater] Failed to load session ${props.sessionSlug}`, e)
+			notify.error(sessionLinkError(e))
 			exitSession()
 			return
 		}

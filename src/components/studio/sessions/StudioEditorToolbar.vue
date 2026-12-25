@@ -106,6 +106,7 @@ function onTitleKey(e: KeyboardEvent) {
 			<button
 				v-if="session && session.status === 'draft'"
 				type="button"
+				:disabled="saving"
 				:class="[su.btnSecondary, '!py-1.5 text-sm']"
 				@click="$emit('publish')">
 				Publish
@@ -113,6 +114,7 @@ function onTitleKey(e: KeyboardEvent) {
 			<button
 				v-else-if="session"
 				type="button"
+				:disabled="saving"
 				:class="[su.btnSecondary, '!py-1.5 text-sm']"
 				@click="$emit('unpublish')">
 				Unpublish

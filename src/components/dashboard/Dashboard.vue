@@ -6,6 +6,7 @@ import { historyApi, type SessionRun } from '@/api/history'
 import { sessionsApi, type Session } from '@/api/sessions'
 import { audioSession } from '@/audio'
 import { useRouter } from 'vue-router'
+import { theaterParam } from '@/utils/sessionLink'
 import { auth } from '@/state/auth'
 import AppShell from '@/components/ui/AppShell.vue'
 import AccountSubnav from '@/components/ui/AccountSubnav.vue'
@@ -204,7 +205,7 @@ const handleStartSession = async (program: Session) => {
 	setTimeout(() => {
 		router.push({
 			name: 'theater',
-			params: { sessionSlug: program.slug, subjectId: selectedUser.value },
+			params: { sessionSlug: theaterParam(program), subjectId: selectedUser.value },
 		})
 	}, 1000)
 }
@@ -269,7 +270,6 @@ watch(() => activeTab.value, (tab) => {
 		<div class="flex-1 p-6 md:p-12 overflow-y-auto">
 			<Home
 				v-if="activeTab === 'home'"
-				:tutorial-slug="tutorialSession?.slug"
 				:tutorial-session="tutorialSession"
 				:sessions="fullSessions"
 				:sessions-loading="sessionsLoading"

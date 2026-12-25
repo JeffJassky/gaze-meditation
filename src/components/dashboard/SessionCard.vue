@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Session } from '@/api/sessions'
+import { theaterPath } from '@/utils/sessionLink'
 
 /**
  * Compact "begin this session" card used on the dashboard. Consumes a
@@ -18,7 +19,7 @@ defineEmits<{
 
 <template>
 	<RouterLink
-		:to="`/theater/${program.slug}`"
+		:to="theaterPath(program)"
 		class="group relative bg-surface-secondary border border-edge p-6 rounded-xl transition-all duration-300 shadow-theme-lg hover:shadow-[0_25px_40px_-10px_rgba(0,0,0,0.6)] hover:border-accent hover:-translate-y-1 active:translate-y-0 active:scale-[0.98] active:shadow-lg no-underline"
 		:class="disabled ? 'opacity-50 cursor-not-allowed pointer-events-none' : 'cursor-pointer'"
 		@click.prevent="!disabled && $emit('start', program)"

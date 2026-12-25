@@ -93,7 +93,7 @@ const routes = [
     meta: { requiresAuth: true }
   },
   {
-    path: '/studio/sessions/:slug',
+    path: '/studio/sessions/:id',
     name: 'studio-session-edit',
     component: SessionEditorView,
     meta: { requiresAuth: true }

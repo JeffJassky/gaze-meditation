@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import type { Session } from '@/api/sessions'
 import SessionCard from './SessionCard.vue'
+import { theaterPath } from '@/utils/sessionLink'
 
 // Home component for introducing Gaze
 defineProps<{
-	tutorialSlug?: string
 	tutorialSession?: Session | null
 	sessions: Session[]
 	sessionsLoading: boolean
@@ -51,7 +51,7 @@ const features = [
 		<section class="space-y-8">
 			<div class="flex justify-center items-center gap-8">
 				<RouterLink
-					:to="tutorialSlug ? `/theater/${tutorialSlug}` : '/sessions'"
+					:to="tutorialSession ? theaterPath(tutorialSession) : '/sessions'"
 					class="bg-accent-muted hover:opacity-90 text-content border border-accent/30 px-8 py-4 rounded-full font-bold text-lg tracking-wide transition-all shadow-[0_0_20px_rgba(6,182,212,0.2),inset_0_0_15px_rgba(6,182,212,0.1)] hover:shadow-[0_0_30px_rgba(6,182,212,0.4),inset_0_0_20px_rgba(6,182,212,0.2)] no-underline"
 					@click.prevent="emit('startTutorial')"
 				>
@@ -128,7 +128,7 @@ const features = [
 			<!-- Tutorial CTA -->
 			<RouterLink
 				v-if="tutorialSession"
-				:to="`/theater/${tutorialSession.slug}`"
+				:to="theaterPath(tutorialSession)"
 				:class="[
 					'group relative bg-surface-secondary border border-accent/30 p-8 rounded-2xl hover:border-accent transition-all overflow-hidden block no-underline',
 					(!userSelected || !tutorialSession) && 'opacity-50 cursor-not-allowed pointer-events-none'

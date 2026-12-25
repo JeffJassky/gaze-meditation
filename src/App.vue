@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppNotifications from '@/components/AppNotifications.vue'
+import { auth } from '@/state/auth'
 
 // Only navigations that involve the immersive Theater route get a fade
 // transition — the rest of the app (studio editor, dashboard, etc.)
@@ -10,6 +11,10 @@ import AppNotifications from '@/components/AppNotifications.vue'
 // because Vue's default empty-name transition still applies `v-enter-*`
 // classes which inherit from the default fade styling.
 const router = useRouter()
+
+// Rebuild the page when the account changes, so nothing a view loaded for the
+// previous person stays on screen or in its state.
+const identityKey = computed(() => auth.state.user?.id ?? 'guest')
 const animateRoute = ref(false)
 router.beforeEach((to, from) => {
 	animateRoute.value = to.name === 'theater' || from?.name === 'theater'
@@ -20,9 +25,9 @@ router.beforeEach((to, from) => {
 	<div class="w-full min-h-screen bg-surface text-content">
 		<router-view v-slot="{ Component }">
 			<transition v-if="animateRoute" name="fade" mode="out-in">
-				<component :is="Component" />
+				<component :is="Component" :key="identityKey" />
 			</transition>
-			<component v-else :is="Component" />
+			<component v-else :is="Component" :key="identityKey" />
 		</router-view>
 		<AppNotifications />
 	</div>

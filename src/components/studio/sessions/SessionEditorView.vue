@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, provide, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import StudioEditorToolbar from './StudioEditorToolbar.vue'
 import SceneStack, { type FocusRequest } from './SceneStack.vue'
 import SessionLivePreview from './SessionLivePreview.vue'
@@ -17,9 +17,11 @@ import {
 	type SceneBlock,
 	type Session,
 	type SessionAsset,
+	type SessionVisibility,
 } from '@/api/sessions'
 import { assetsApi, type AssetDoc } from '@/api/assets'
 import { assetUrl } from '@/utils/assetUrl'
+import { sessionLinkError, studioSessionPath } from '@/utils/sessionLink'
 import { listElevenLabsVoices, type ElevenLabsVoice } from '@/vendors/elevenlabs'
 import { auth } from '@/state/auth'
 import { VOICES_KEY } from './voicesKey'
@@ -38,11 +40,15 @@ import { SCENE_CONTEXT_KEY } from './sceneContextKey'
  * plenty fast for session-sized payloads and avoids a lot of ceremony.
  */
 const route = useRoute()
+const router = useRouter()
 
 const session = ref<Session | null>(null)
 const { dirty, markClean } = useDirtyTracking(session)
 const loading = ref(true)
 const saving = ref(false)
+const publishing = ref(false)
+/** Audience of the last saved revision, which is what listeners get. */
+const savedVisibility = ref<SessionVisibility | null>(null)
 const error = ref<string | null>(null)
 const timelineOpen = ref(false)
 const justSaved = ref(false)
@@ -159,7 +165,8 @@ async function load() {
 	loading.value = true
 	error.value = null
 	try {
-		const doc = await sessionsApi.get(String(route.params.slug))
+		const doc = await sessionsApi.get(String(route.params.id))
+		if (doc.owner !== auth.state.user?.id) throw new Error('not_found')
 		// Seed an empty session with a starter scene so the writer always has
 		// somewhere to type. Only when voiceStructure is already chosen —
 		// otherwise the voice mode picker shows first.
@@ -169,42 +176,57 @@ async function load() {
 			]
 		}
 		session.value = doc
+		savedVisibility.value = doc.visibility
 		markClean()
+		// Older bookmarks use the slug; move them to the permanent address.
+		if (route.params.id !== doc.id) router.replace(studioSessionPath(doc))
 		// Select the first scene so the inspector and preview have something
 		// to render immediately.
 		if (doc.scenes[0]) selection.select(doc.scenes[0].id)
 	} catch (e) {
-		error.value = (e as Error).message
+		session.value = null
+		error.value = sessionLinkError(e)
 	} finally {
 		loading.value = false
 	}
 }
 
+function pushEdits(s: Session): Promise<Session> {
+	return sessionsApi.update(s.id, {
+		title: s.title,
+		description: s.description,
+		visibility: s.visibility,
+		audience: s.audience,
+		tags: s.tags,
+		isAdult: s.isAdult,
+		theme: s.theme,
+		coverAssetId: s.coverAssetId,
+		audio: s.audio,
+		elevenlabsVoiceId: s.elevenlabsVoiceId,
+		voiceOrigin: s.voiceOrigin,
+		voiceStructure: s.voiceStructure,
+		assets: s.assets,
+		scenes: s.scenes,
+		settings: s.settings,
+		masterAudio: s.masterAudio,
+	})
+}
+
 async function save() {
-	if (!session.value) return
+	if (!session.value || publishing.value) return
+	if (
+		session.value.status === 'published' &&
+		session.value.visibility === 'public' &&
+		savedVisibility.value !== 'public' &&
+		!window.confirm('This session is published. Saving will make it public, so anyone can play it. Continue?')
+	)
+		return
 	saving.value = true
 	error.value = null
 	try {
-		const s = session.value
-		const updated = await sessionsApi.update(s.id, {
-			title: s.title,
-			description: s.description,
-			visibility: s.visibility,
-			audience: s.audience,
-			tags: s.tags,
-			isAdult: s.isAdult,
-			theme: s.theme,
-			coverAssetId: s.coverAssetId,
-			audio: s.audio,
-			elevenlabsVoiceId: s.elevenlabsVoiceId,
-			voiceOrigin: s.voiceOrigin,
-			voiceStructure: s.voiceStructure,
-			assets: s.assets,
-			scenes: s.scenes,
-			settings: s.settings,
-			masterAudio: s.masterAudio,
-		})
+		const updated = await pushEdits(session.value)
 		session.value = updated
+		savedVisibility.value = updated.visibility
 		markClean()
 		// Reset history baseline so undo can't cross the save boundary —
 		// crossing it would silently re-dirty the doc against the server.
@@ -220,16 +242,73 @@ async function save() {
 	}
 }
 
-async function togglePublish() {
-	if (!session.value) return
-	try {
-		session.value =
-			session.value.status === 'draft'
-				? await sessionsApi.publish(session.value.id)
-				: await sessionsApi.unpublish(session.value.id)
+/**
+ * Take on what the server now holds. If the writer changed anything while the
+ * request (sent with `sent` on screen) was in flight, keep their version and
+ * leave it unsaved; only the publish state is taken from the server.
+ */
+function adopt(server: Session, sent: string): { edited: boolean } {
+	const edited = JSON.stringify(session.value) !== sent
+	savedVisibility.value = server.visibility
+	if (edited) {
+		const { status, publishedAt, updatedAt } = server
+		Object.assign(session.value!, { status, publishedAt, updatedAt })
+		markClean(server)
+	} else {
+		session.value = server
 		markClean()
+		history.reset()
+	}
+	return { edited }
+}
+
+/** Save what's on screen, then publish exactly that revision. */
+async function publish() {
+	if (!session.value || saving.value || publishing.value) return
+	const audience =
+		session.value.visibility === 'public'
+			? 'Publish this session as PUBLIC? Anyone can find and play it.'
+			: 'Publish this session as PRIVATE? Only you can play it.'
+	if (!window.confirm(audience)) return
+
+	publishing.value = true
+	error.value = null
+	try {
+		let saved = session.value
+		if (dirty.value) {
+			const sent = JSON.stringify(session.value)
+			saved = await pushEdits(session.value)
+			if (adopt(saved, sent).edited) {
+				error.value = 'You made changes while publishing, so nothing was published. Publish again to include them.'
+				return
+			}
+		}
+		const sent = JSON.stringify(session.value)
+		adopt(await sessionsApi.publish(saved), sent)
 	} catch (e) {
-		error.value = (e as Error).message
+		const message = (e as Error).message
+		error.value =
+			message === 'stale_revision'
+				? 'Not published: this session was changed somewhere else. Reload to see the latest version.'
+				: `Not published: ${message}. Your changes are still here.`
+	} finally {
+		publishing.value = false
+	}
+}
+
+/** Takes the session down right away. Unsaved edits stay on screen, unsaved. */
+async function unpublish() {
+	if (!session.value || saving.value || publishing.value) return
+	publishing.value = true
+	error.value = null
+	try {
+		const server = await sessionsApi.unpublish(session.value.id)
+		// An empty `sent` never matches, so local edits are always kept.
+		adopt(server, '')
+	} catch (e) {
+		error.value = `Still published: ${(e as Error).message}`
+	} finally {
+		publishing.value = false
 	}
 }
 
@@ -362,9 +441,9 @@ onMounted(() => {
 
 // Reload if the route id changes (e.g. duplicate → new edit page).
 watch(
-	() => route.params.slug,
-	(slug) => {
-		if (slug) load()
+	() => route.params.id,
+	(id) => {
+		if (id && id !== session.value?.id) load()
 	},
 )
 
@@ -391,15 +470,15 @@ watch(
 			<StudioEditorToolbar
 				:session="session"
 				:dirty="dirty"
-				:saving="saving"
+				:saving="saving || publishing"
 				:can-undo="history.canUndo.value"
 				:can-redo="history.canRedo.value"
 				:just-saved="justSaved"
 				@save="save"
 				@undo="history.undo"
 				@redo="history.redo"
-				@publish="togglePublish"
-				@unpublish="togglePublish"
+				@publish="publish"
+				@unpublish="unpublish"
 				@update-title="(t) => session && (session.title = t)"
 				/>
 

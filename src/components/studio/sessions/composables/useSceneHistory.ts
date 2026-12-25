@@ -15,17 +15,35 @@ import type { Session } from '@/api/sessions'
 const MAX = 100
 const DEBOUNCE_MS = 400
 
+function withoutPublishState(snap: string): string {
+	const { status, publishedAt, updatedAt, ...edits } = JSON.parse(snap) as Session
+	return JSON.stringify(edits)
+}
+
 export function useSceneHistory(session: Ref<Session | null>) {
 	const past = ref<string[]>([])
 	const future = ref<string[]>([])
 	let suppress = false
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
+	/**
+	 * Publish state lives on the server and can't be undone from here, so a
+	 * restored snapshot always carries the current values.
+	 */
+	function restore(snap: string) {
+		const doc = JSON.parse(snap) as Session
+		const { status, publishedAt, updatedAt } = session.value!
+		session.value = Object.assign(doc, { status, publishedAt, updatedAt })
+	}
+
 	function record() {
 		debounceTimer = null
 		if (!session.value) return
 		const snap = JSON.stringify(session.value)
-		if (past.value[past.value.length - 1] === snap) return
+		const last = past.value[past.value.length - 1]
+		if (last === snap) return
+		// Publishing or unpublishing isn't an edit, so it gets no undo step.
+		if (last && withoutPublishState(last) === withoutPublishState(snap)) return
 		past.value.push(snap)
 		if (past.value.length > MAX) past.value.shift()
 		future.value = []
@@ -65,7 +83,7 @@ export function useSceneHistory(session: Ref<Session | null>) {
 		const prev = past.value[past.value.length - 1]
 		if (!prev) return
 		suppress = true
-		session.value = JSON.parse(prev)
+		restore(prev)
 		nextTick(() => {
 			suppress = false
 		})
@@ -76,7 +94,7 @@ export function useSceneHistory(session: Ref<Session | null>) {
 		const next = future.value.pop()!
 		past.value.push(next)
 		suppress = true
-		session.value = JSON.parse(next)
+		restore(next)
 		nextTick(() => {
 			suppress = false
 		})

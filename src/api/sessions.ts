@@ -51,8 +51,12 @@ export const sessionsApi = {
 		}),
 	delete: (id: string) =>
 		apiRequest<{ ok: true }>(`/sessions/${id}`, { method: 'DELETE' }),
-	publish: (id: string) =>
-		apiRequest<Session>(`/sessions/${id}/publish`, { method: 'POST' }),
+	/** Publishes exactly the given saved revision, or fails with `stale_revision`. */
+	publish: (saved: Pick<Session, 'id' | 'updatedAt' | 'visibility'>) =>
+		apiRequest<Session>(`/sessions/${saved.id}/publish`, {
+			method: 'POST',
+			body: JSON.stringify({ updatedAt: saved.updatedAt, visibility: saved.visibility }),
+		}),
 	unpublish: (id: string) =>
 		apiRequest<Session>(`/sessions/${id}/unpublish`, { method: 'POST' }),
 }

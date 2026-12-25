@@ -38,6 +38,27 @@ const DEFAULT_TIMEOUT_MS = 30_000
  */
 const inflight = new Map<string, Promise<unknown>>()
 
+/**
+ * Bumped whenever the signed-in account changes. A response belongs to the
+ * account that asked for it, so one that arrives after a switch is rejected
+ * instead of being shown to whoever is signed in now.
+ */
+let identity = 0
+
+/** Forget everything in flight for the previous account. */
+export function beginNewIdentity(): void {
+	identity++
+	inflight.clear()
+}
+
+/** The account changed while this request was in flight; its result is void. */
+export class StaleIdentityError extends Error {
+	constructor(path: string) {
+		super(`Signed-in account changed during ${path}`)
+		this.name = 'StaleIdentityError'
+	}
+}
+
 export interface ApiRequestOptions extends RequestInit {
 	/** Request timeout in ms. Defaults to 30 000. Set 0 to disable. */
 	timeout?: number
@@ -55,11 +76,28 @@ export async function apiRequest<T>(path: string, init: ApiRequestOptions = {}):
 		if (existing) return existing as Promise<T>
 	}
 
-	const promise = _doFetch<T>(path, fetchInit, timeout, method)
+	const startedAs = identity
+	const assertCurrent = () => {
+		if (startedAs !== identity) throw new StaleIdentityError(path)
+	}
+	const promise = _doFetch<T>(path, fetchInit, timeout).then(
+		(data) => {
+			assertCurrent()
+			return data
+		},
+		(err) => {
+			assertCurrent()
+			throw err
+		},
+	)
 
 	if (method === 'GET' && !fetchInit.body) {
 		inflight.set(path, promise)
-		promise.finally(() => inflight.delete(path))
+		// Only clear our own entry: a new account may have re-requested this path.
+		const release = () => {
+			if (inflight.get(path) === promise) inflight.delete(path)
+		}
+		promise.then(release, release)
 	}
 
 	return promise
@@ -69,7 +107,6 @@ async function _doFetch<T>(
 	path: string,
 	init: RequestInit,
 	timeout: number,
-	method: string,
 ): Promise<T> {
 	// --- Timeout via AbortController ----------------------------------------
 	let controller: AbortController | undefined
